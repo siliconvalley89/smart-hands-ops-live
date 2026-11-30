@@ -10,7 +10,8 @@
     "build:demo": "vite build --mode demo",
     "lint": "eslint .",
     "preview": "vite preview",
-    "deploy": "firebase deploy -P prod --only hosting",
+    "deploy": "firebase deploy -P prod --only hosting:prod",
+    "deploy:demo": "firebase deploy -P demo --only hosting:demo",
     "test:unit": "vitest run tests/unit",
     "test:rules": "firebase emulators:exec --only firestore,storage --project demo-smart-hands-ops \"node --test --test-concurrency=1 tests/rules/firestore.rules.test.mjs tests/rules/storage.rules.test.mjs\""
   },

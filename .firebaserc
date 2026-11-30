@@ -2,5 +2,21 @@
   "projects": {
     "prod": "smart-hands-live",
     "demo": "sv-smart-aide-demo"
+  },
+  "targets": {
+    "smart-hands-live": {
+      "hosting": {
+        "prod": [
+          "smart-hands-live"
+        ]
+      }
+    },
+    "sv-smart-aide-demo": {
+      "hosting": {
+        "demo": [
+          "sv-smart-aide-demo"
+        ]
+      }
+    }
   }
 }

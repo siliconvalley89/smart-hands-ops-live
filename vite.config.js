@@ -7,10 +7,14 @@ import { assertAppEnv } from './config/envGuard.js'
 const SW_TEMPLATE = fileURLToPath(new URL('./src/sw/firebase-messaging-sw.template.js', import.meta.url))
 const SW_FILE = 'firebase-messaging-sw.js'
 
+const ROBOTS_DISALLOW_ALL = 'User-agent: *\nDisallow: /\n'
+
 // Renders the messaging service worker with this build's Firebase config. Demo builds
-// get no service worker, so they never register for push notifications.
+// get no service worker, so they never register for push notifications, and are kept
+// out of search engines (noindex meta tag + robots.txt; hosting adds X-Robots-Tag).
 function firebaseEnvPlugin(env) {
-  const emitServiceWorker = env.VITE_APP_ENV !== 'demo'
+  const isDemo = env.VITE_APP_ENV === 'demo'
+  const emitServiceWorker = !isDemo
   const renderServiceWorker = () => {
     const template = readFileSync(SW_TEMPLATE, 'utf8')
     if (!template.includes('__FIREBASE_CONFIG__')) throw new Error(`${SW_TEMPLATE} is missing __FIREBASE_CONFIG__`)
@@ -28,16 +32,29 @@ function firebaseEnvPlugin(env) {
   return {
     name: 'sv-firebase-env',
     configureServer(server) {
-      if (!emitServiceWorker) return
+      if (isDemo) {
+        server.middlewares.use('/robots.txt', (req, res) => {
+          res.setHeader('Content-Type', 'text/plain')
+          res.end(ROBOTS_DISALLOW_ALL)
+        })
+        return
+      }
       server.middlewares.use(`/${SW_FILE}`, (req, res) => {
         res.setHeader('Content-Type', 'text/javascript')
         res.setHeader('Cache-Control', 'no-cache')
         res.end(renderServiceWorker())
       })
     },
+    transformIndexHtml() {
+      if (!isDemo) return undefined
+      return [{ tag: 'meta', attrs: { name: 'robots', content: 'noindex, nofollow' }, injectTo: 'head-prepend' }]
+    },
     generateBundle() {
-      if (!emitServiceWorker) return
-      this.emitFile({ type: 'asset', fileName: SW_FILE, source: renderServiceWorker() })
+      if (isDemo) {
+        this.emitFile({ type: 'asset', fileName: 'robots.txt', source: ROBOTS_DISALLOW_ALL })
+        return
+      }
+      if (emitServiceWorker) this.emitFile({ type: 'asset', fileName: SW_FILE, source: renderServiceWorker() })
     },
   }
 }
