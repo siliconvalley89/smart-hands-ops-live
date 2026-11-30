@@ -1059,3 +1059,35 @@ describe('website reviews moderation', () => {
     await assertFails(updateDoc(doc(as.client(), 'reviews/r-pending'), { status: 'approved', moderatedAt: serverTimestamp(), moderatedBy: CLIENT }));
   });
 });
+
+describe('demo outbox', () => {
+  const seedOutbox = () => testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await setDoc(doc(db, 'demoOutbox/o-client'), { channel: 'email', summary: 'En Route email', recipientUids: ['client-uid'], createdAt: new Date() });
+    await setDoc(doc(db, 'demoOutbox/o-tech'), { channel: 'push', summary: 'Push: Dispatch', recipientUids: ['tech-uid'], createdAt: new Date() });
+  });
+
+  it('recipients read their own simulated sends; others do not', async () => {
+    await seedOutbox();
+    await assertSucceeds(getDoc(doc(as.client(), 'demoOutbox/o-client')));
+    await assertSucceeds(getDocs(query(collection(as.client(), 'demoOutbox'), where('recipientUids', 'array-contains', 'client-uid'))));
+    await assertFails(getDoc(doc(as.client(), 'demoOutbox/o-tech')));
+    await assertFails(getDoc(doc(as.otherClient(), 'demoOutbox/o-client')));
+    await assertFails(getDocs(collection(as.client(), 'demoOutbox')));
+    await assertFails(getDoc(doc(as.anon(), 'demoOutbox/o-client')));
+  });
+
+  it('admin reads every entry', async () => {
+    await seedOutbox();
+    await assertSucceeds(getDocs(collection(as.admin(), 'demoOutbox')));
+  });
+
+  it('no client role writes, edits, or deletes entries, admin included', async () => {
+    await seedOutbox();
+    const entry = { channel: 'payment', summary: 'Forged', recipientUids: ['client-uid'], createdAt: new Date() };
+    await assertFails(setDoc(doc(as.admin(), 'demoOutbox/forged'), entry));
+    await assertFails(setDoc(doc(as.client(), 'demoOutbox/forged'), entry));
+    await assertFails(updateDoc(doc(as.client(), 'demoOutbox/o-client'), { summary: 'changed' }));
+    await assertFails(deleteDoc(doc(as.admin(), 'demoOutbox/o-client')));
+  });
+});

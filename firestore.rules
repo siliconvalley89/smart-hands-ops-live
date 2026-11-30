@@ -510,6 +510,13 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // Simulated sends recorded by Cloud Functions outside production (functions/outbound.js).
+    // Recipients see their own entries as "Demo Mode" toasts; only the Admin SDK writes.
+    match /demoOutbox/{entryId} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.uid in resource.data.recipientUids);
+      allow write: if false;
+    }
+
     match /systemMetadata/{documentId} {
       allow read: if isAdmin();
       allow write: if false;

@@ -6,7 +6,9 @@ import { functions } from '../firebase';
 export default function PayBalanceButton({ job, role, balance }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
+  if (notice) return <div role="status" className="text-xs text-amber-200">{notice}</div>;
   if (role !== 'client' || job.billingMigrated !== true || job.invoiceSent !== true || !(balance > 0)) return null;
 
   const pay = async () => {
@@ -14,6 +16,11 @@ export default function PayBalanceButton({ job, role, balance }) {
     setError('');
     try {
       const { data } = await httpsCallable(functions, 'createPaymentCheckout')({ jobId: job.id });
+      // Demo and emulator projects simulate the payment instead of opening Stripe Checkout.
+      if (data.simulated) {
+        setNotice(`Demo Mode: Payment of $${Number(data.amount || 0).toFixed(2)} simulated — no card charged.`);
+        return;
+      }
       window.location.assign(data.url);
     } catch (err) {
       console.error('Online payment checkout failed', err);

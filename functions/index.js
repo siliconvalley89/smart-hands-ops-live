@@ -12,12 +12,14 @@ const { partStockAdjustments, stockChangeAlerts } = require('./stock');
 const { reminderStageFor } = require('./reminders');
 const { quoteTotalCents, quoteAcceptProblem, buildQuoteJob } = require('./quote');
 const Stripe = require('stripe');
-const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession } = require('./stripe');
+const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession, demoPaymentRecord } = require('./stripe');
 const { validateWebsiteIntake } = require('./websiteIntake');
 const { REVERT_FIELDS, getTargetWindowMs, hasTechConflict, needsConflictCheck, toMillisValue } = require('./schedule');
 const { FIELD_ROLES, parseStaffAccount } = require('./accounts');
 const { FREQUENCIES, advanceOccurrence, dueOccurrences } = require('./contracts');
 const { messagePushTarget, clientMessageRecipient, messagePushText } = require('./messages');
+const { isLive } = require('./environment');
+const { createOutbound, emailSummary } = require('./outbound');
 
 const WEBSITE_INTAKE_LIMIT = 10;
 const WEBSITE_INTAKE_GLOBAL_LIMIT = 50;
@@ -73,6 +75,35 @@ const turnstileVerified = async (token, req) => {
 };
 
 initializeApp();
+
+// ── Outbound gateway ─────────────────────────────────────────────────────────
+// Every email, push, payment and external request goes through `outbound`. Outside the
+// production project nothing is sent; a demoOutbox entry is written instead and the app
+// shows it as a "Demo Mode" toast to the recipients.
+async function recordDemoOutbox({ channel, summary, recipientUids, recipientEmails }) {
+  const db = getFirestore();
+  const uids = new Set(recipientUids);
+  for (const email of recipientEmails) {
+    const snap = await db.collection('users').where('email', '==', email).limit(1).get();
+    snap.docs.forEach((userDoc) => uids.add(userDoc.id));
+  }
+  await db.collection('demoOutbox').add({
+    channel,
+    summary,
+    recipientUids: [...uids],
+    createdAt: FieldValue.serverTimestamp(),
+  });
+}
+
+const outbound = createOutbound({ isLive: () => isLive(), recordSimulation: recordDemoOutbox });
+
+// Production-only HTTP endpoints (public website hooks, Stripe webhook) answer 404 elsewhere.
+// They stay exported everywhere so a deploy can never delete them from production by mistake.
+function rejectUnlessLive(res) {
+  if (isLive()) return false;
+  res.status(404).json({ error: 'Not found' });
+  return true;
+}
 
 // ── EmailJS secrets ───────────────────────────────────────────────────────────
 // Set once via:
@@ -139,7 +170,12 @@ async function sendDispatchNotification(jobId, job) {
   };
 
   try {
-    const response = await getMessaging().sendEachForMulticast({ ...message, tokens: targets.map((t) => t.token) });
+    const { simulated, result: response } = await outbound.send(
+      'push',
+      { summary: `Push to technician: ${title}`, recipientUids: targets.map((t) => t.ref.id) },
+      () => getMessaging().sendEachForMulticast({ ...message, tokens: targets.map((t) => t.token) }),
+    );
+    if (simulated) return;
     await pruneInvalidTokens(targets, response.responses);
     console.log('FCM dispatch notification sent to', response.successCount, 'device(s)');
   } catch (err) {
@@ -148,18 +184,24 @@ async function sendDispatchNotification(jobId, job) {
 }
 
 async function sendEmailJs(serviceId, templateId, publicKey, privateKey, templateParams) {
-  const response = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      service_id:   serviceId,
-      template_id:  templateId,
-      user_id:      publicKey,
-      accessToken:  privateKey,
-      template_params: templateParams,
-    }),
-  });
-  if (!response.ok) throw new Error(`EmailJS ${response.status}: ${await response.text()}`);
+  await outbound.send(
+    'email',
+    { summary: emailSummary(templateParams), recipientEmails: [templateParams.to_email] },
+    async () => {
+      const response = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          service_id:   serviceId,
+          template_id:  templateId,
+          user_id:      publicKey,
+          accessToken:  privateKey,
+          template_params: templateParams,
+        }),
+      });
+      if (!response.ok) throw new Error(`EmailJS ${response.status}: ${await response.text()}`);
+    },
+  );
 }
 
 // Sends a status-change email to the client via EmailJS REST API.
@@ -250,6 +292,8 @@ const INVALID_TOKEN_CODES = new Set([
 
 async function getPushTargets(query) {
   const snapshot = await query.get();
+  // Simulated pushes go to every matching user; demo users never register device tokens.
+  if (!isLive()) return snapshot.docs.map((doc) => ({ ref: doc.ref, token: null, field: null }));
   const seen = new Set();
   const targets = [];
   for (const doc of snapshot.docs) {
@@ -280,15 +324,20 @@ async function pruneInvalidTokens(targets, responses) {
 
 async function sendJobPush(targets, jobId, { title, body, tag }) {
   if (!targets.length) return;
-  const response = await getMessaging().sendEachForMulticast({
-    tokens: targets.map((t) => t.token),
-    notification: { title, body },
-    data: { jobId: String(jobId) },
-    webpush: {
-      notification: { title, body, requireInteraction: true, tag },
-      fcmOptions: { link: '/' },
-    },
-  });
+  const { simulated, result: response } = await outbound.send(
+    'push',
+    { summary: `Push: ${title}`, recipientUids: targets.map((t) => t.ref.id) },
+    () => getMessaging().sendEachForMulticast({
+      tokens: targets.map((t) => t.token),
+      notification: { title, body },
+      data: { jobId: String(jobId) },
+      webpush: {
+        notification: { title, body, requireInteraction: true, tag },
+        fcmOptions: { link: '/' },
+      },
+    }),
+  );
+  if (simulated) return;
   response.responses.forEach((r) => {
     if (!r.success) console.error('FCM send failed:', r.error?.code, r.error?.message);
   });
@@ -1137,6 +1186,9 @@ exports.createPaymentCheckout = onCall({ secrets: [stripeSecretKey] }, async (re
   const problem = checkoutProblem({ job, balanceCents });
   if (problem) throw new HttpsError('failed-precondition', problem);
 
+  // Outside production, Stripe is never contacted; the payment is simulated instead.
+  if (!isLive()) return simulateCheckoutPayment({ uid: request.auth.uid, jobRef: snap.ref, jobId, balanceCents });
+
   const db = getFirestore();
   const billingRef = db.collection('jobBilling').doc(jobId);
   const stripe = new Stripe(stripeSecretKey.value());
@@ -1193,6 +1245,34 @@ async function releaseCheckout(billingRef) {
   await billingRef.update({ 'openCheckout.lockedAt': FieldValue.delete() }).catch(() => {});
 }
 
+// Demo / emulator checkout: records the payment the Stripe webhook would have recorded,
+// tagged demo: true, so the balance and paid state update immediately. No Stripe call.
+async function simulateCheckoutPayment({ uid, jobRef, jobId, balanceCents }) {
+  const billingRef = getFirestore().collection('jobBilling').doc(jobId);
+  await claimCheckout(billingRef);
+  try {
+    await jobRef.collection('payments').add({
+      ...demoPaymentRecord({ balanceCents }),
+      recordedAt: FieldValue.serverTimestamp(),
+      recordedBy: 'demo-simulation',
+      voided: false,
+    });
+  } finally {
+    await releaseCheckout(billingRef);
+  }
+  const amount = balanceCents / 100;
+  await outbound.simulate('payment', {
+    summary: `Payment of $${amount.toFixed(2)} simulated — no card charged`,
+    recipientUids: [uid],
+  });
+  await notifyAdmins(jobId, {
+    title: 'Online payment received',
+    body: `$${amount.toFixed(2)} paid by card (simulated)`,
+    tag: `payment-demo-${jobId}`,
+  });
+  return { simulated: true, amount };
+}
+
 // A bank transfer that failed leaves the session complete and unpaid, and its payment intent needs a new method
 async function bankTransferFailed(stripe, session) {
   if (session.status !== 'complete' || session.payment_status !== 'unpaid' || !session.payment_intent) return false;
@@ -1227,6 +1307,7 @@ async function recordCheckoutPayment(session, paymentMethodType) {
 }
 
 exports.stripeWebhook = onRequest({ secrets: [stripeSecretKey, stripeWebhookSecret] }, async (req, res) => {
+  if (rejectUnlessLive(res)) return;
   if (req.method !== 'POST') {
     res.status(405).end();
     return;
@@ -1417,6 +1498,7 @@ const { googleReviewsFromPlace, fetchGooglePlace } = require('./googleReviews');
 const WEBSITE_ORIGINS = ['https://www.siliconvalleysmarthands.com', 'https://sv-smart-hands-website-dbc85.web.app'];
 
 exports.submitWebsiteReview = onRequest({ cors: WEBSITE_ORIGINS, secrets: [turnstileSecretKey] }, async (req, res) => {
+  if (rejectUnlessLive(res)) return;
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
@@ -1441,7 +1523,12 @@ async function loadGoogleReviews() {
   if (!placeId) return { reviews: [], summary: null };
   if (googleReviewsCache.data && Date.now() - googleReviewsCache.at < GOOGLE_CACHE_MS) return googleReviewsCache.data;
   try {
-    const place = await fetchGooglePlace(googlePlacesApiKey.value().trim(), placeId);
+    const { simulated, result: place } = await outbound.send(
+      'external_fetch',
+      { summary: 'Google Places reviews lookup' },
+      () => fetchGooglePlace(googlePlacesApiKey.value().trim(), placeId),
+    );
+    if (simulated) return { reviews: [], summary: null };
     const data = googleReviewsFromPlace(place);
     googleReviewsCache = { at: Date.now(), data };
     return data;
@@ -1452,6 +1539,7 @@ async function loadGoogleReviews() {
 }
 
 exports.listApprovedReviews = onRequest({ cors: WEBSITE_ORIGINS, secrets: [googlePlacesApiKey, googlePlaceId] }, async (req, res) => {
+  if (rejectUnlessLive(res)) return;
   if (req.method !== 'GET') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
@@ -1466,6 +1554,7 @@ exports.listApprovedReviews = onRequest({ cors: WEBSITE_ORIGINS, secrets: [googl
 });
 
 exports.createJobFromWebsite = onRequest({ cors: ['https://www.siliconvalleysmarthands.com'], secrets: [turnstileSecretKey] }, async (req, res) => {
+  if (rejectUnlessLive(res)) return;
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
