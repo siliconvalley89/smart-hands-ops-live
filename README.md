@@ -29,8 +29,11 @@ Firebase settings come from Vite mode files, not source code:
 | `npm run build` | `.env.production` | production |
 | `npm run dev:demo` / `npm run build:demo` | `.env.demo` | demo |
 
-The build fails if the mode, `VITE_APP_ENV` and project ID don't match (`config/envGuard.js`). Demo builds ship no push-notification service worker.
+The build fails if the mode, `VITE_APP_ENV` and project ID don't match (`config/envGuard.js`). Demo builds ship no push-notification service worker and are kept out of search engines (`robots.txt`, a noindex meta tag, and an `X-Robots-Tag` header on the demo hosting target).
 
-`.firebaserc` has no default project, so every deploy must name one:
+`.firebaserc` has no default project, so every deploy must name one. Hosting is split into a `prod` target (site `smart-hands-live`) and a `demo` target (site `sv-smart-aide-demo`), so a hosting deploy must also name its target:
 
-Deploy with `npm run build && firebase deploy -P prod --only functions,firestore:rules,hosting`.
+- Production: `npm run build && firebase deploy -P prod --only functions,firestore:rules,hosting:prod`
+- Demo: `npm run build:demo && firebase deploy -P demo --only functions,firestore,storage,hosting:demo`
+
+Outside production, Cloud Functions never send email, push notifications, SMS or payments (`functions/outbound.js`); they record a simulated send in `demoOutbox` instead.
