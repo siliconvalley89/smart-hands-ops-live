@@ -47,4 +47,15 @@ function paymentFromCheckoutSession(session, paymentMethodType = 'card') {
   };
 }
 
-module.exports = { APP_URL, checkoutProblem, checkoutSessionParams, checkoutAction, paymentFromCheckoutSession };
+// The payment a simulated (non-production) checkout records in place of a Stripe charge.
+function demoPaymentRecord({ balanceCents, now = new Date() }) {
+  return {
+    amount: Math.round(Number(balanceCents || 0)) / 100,
+    method: 'card',
+    reference: 'demo-simulated',
+    receivedAt: now,
+    demo: true,
+  };
+}
+
+module.exports = { APP_URL, checkoutProblem, checkoutSessionParams, checkoutAction, paymentFromCheckoutSession, demoPaymentRecord };

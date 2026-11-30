@@ -66,6 +66,10 @@ const AuditLog = lazy(() => import('./features/AuditLog'));
 const TimesheetExport = lazy(() => import('./features/TimesheetExport'));
 const ReportsPanel = lazy(() => import('./features/ReportsPanel'));
 const PartsInventory = lazy(() => import('./features/PartsInventory'));
+// Demo builds only; Vite drops this import from production bundles.
+const DemoOutboxToasts = import.meta.env.VITE_APP_ENV === 'demo'
+  ? lazy(() => import('./features/DemoOutboxToasts'))
+  : null;
 const DispatchMap = lazy(() => import('./features/DispatchMap'));
 const MaintenanceContracts = lazy(() => import('./features/MaintenanceContracts'));
 const LazyFallback = <p className="text-sm text-slate-400">Loading…</p>;
@@ -1375,6 +1379,12 @@ function App() {
         )}
 
         {profile.role === 'client' && <PaymentReturnBanner />}
+
+        {DemoOutboxToasts && (
+          <Suspense fallback={null}>
+            <DemoOutboxToasts uid={firebaseUser?.uid} isAdmin={profile.role === 'admin'} />
+          </Suspense>
+        )}
 
         {(canStaffManage || profile.role === 'client') && showStaffTab('jobs') && (
           <RequestForm
