@@ -1,5 +1,6 @@
 {
   "projects": {
-    "default": "smart-hands-live"
+    "prod": "smart-hands-live",
+    "demo": "sv-smart-aide-demo"
   }
 }

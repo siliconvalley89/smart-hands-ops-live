@@ -5,10 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "dev:demo": "vite --mode demo",
+    "build": "vite build --mode production",
+    "build:demo": "vite build --mode demo",
     "lint": "eslint .",
     "preview": "vite preview",
-    "deploy": "firebase deploy --only hosting",
+    "deploy": "firebase deploy -P prod --only hosting",
     "test:unit": "vitest run tests/unit",
     "test:rules": "firebase emulators:exec --only firestore,storage --project demo-smart-hands-ops \"node --test --test-concurrency=1 tests/rules/firestore.rules.test.mjs tests/rules/storage.rules.test.mjs\""
   },

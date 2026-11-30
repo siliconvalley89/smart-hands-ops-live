@@ -52,7 +52,7 @@ export default function useAuthProfile(setAppError) {
   useEffect(() => {
     if (!firebaseUser || !profile) return;
     if (!isFieldRole(profile.role) && profile.role !== 'admin' && profile.role !== 'adminAssistant' && profile.role !== 'client') return;
-    if (!VAPID_KEY || VAPID_KEY === 'PASTE_YOUR_VAPID_KEY_HERE') return;
+    if (!messaging || !VAPID_KEY) return;
 
     const registerFcmToken = async () => {
       try {

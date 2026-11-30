@@ -33,11 +33,18 @@ export default defineConfig([
     },
   },
   {
-    files: ['public/firebase-messaging-sw.js'],
+    files: ['vite.config.js', 'config/**/*.js'],
+    languageOptions: {
+      globals: globals.node,
+    },
+  },
+  {
+    files: ['src/sw/firebase-messaging-sw.template.js'],
     languageOptions: {
       globals: {
         ...globals.serviceworker,
         firebase: 'readonly',
+        __FIREBASE_CONFIG__: 'readonly',
       },
     },
   },

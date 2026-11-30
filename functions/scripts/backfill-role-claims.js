@@ -1,9 +1,21 @@
+// The target project must be named explicitly: node scripts/backfill-role-claims.js --project <id>
+const args = process.argv.slice(2);
+const flagIndex = args.findIndex((arg) => arg === '--project' || arg.startsWith('--project='));
+const projectId = flagIndex === -1
+  ? ''
+  : (args[flagIndex].includes('=') ? args[flagIndex].split('=')[1] : args[flagIndex + 1] || '');
+if (!projectId || projectId.startsWith('-')) {
+  console.error('Usage: node scripts/backfill-role-claims.js --project <firebase-project-id>');
+  process.exit(1);
+}
+
 const admin = require('firebase-admin');
 
 admin.initializeApp({
   credential: admin.credential.applicationDefault(),
-  projectId: 'smart-hands-live',
+  projectId,
 });
+console.log(`Backfilling role claims in project ${projectId}`);
 
 (async () => {
   const snap = await admin.firestore().collection('users').get();
