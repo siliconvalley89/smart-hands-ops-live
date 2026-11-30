@@ -19,4 +19,18 @@ If you are developing a production application, we recommend using TypeScript wi
 
 Job fees and consumable prices are stored in the `jobBilling` collection, which is readable only by admins and the job's client. Consumable descriptions and quantities live in each job's `consumables` subcollection; assigned technicians may manage those fields but cannot read or write prices.
 
-Deploy with `firebase deploy --only functions,firestore:rules,hosting`.
+## Environments
+
+Firebase settings come from Vite mode files, not source code:
+
+| Command | Mode file | Firebase project |
+|---|---|---|
+| `npm run dev` | `.env.development` | production (same as before) |
+| `npm run build` | `.env.production` | production |
+| `npm run dev:demo` / `npm run build:demo` | `.env.demo` | demo |
+
+The build fails if the mode, `VITE_APP_ENV` and project ID don't match (`config/envGuard.js`). Demo builds ship no push-notification service worker.
+
+`.firebaserc` has no default project, so every deploy must name one:
+
+Deploy with `npm run build && firebase deploy -P prod --only functions,firestore:rules,hosting`.
