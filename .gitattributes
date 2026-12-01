@@ -6,3 +6,6 @@
 *.png  binary
 *.ico  binary
 *.webp binary
+
+# Shell scripts run in Cloud Shell / Linux: always LF.
+*.sh text eol=lf

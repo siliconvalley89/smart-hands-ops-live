@@ -1,0 +1,110 @@
+# Deploys main to the demo project (sv-smart-aide-demo, https://demo.smarth.tech) on every merge.
+# Gated by the full PR checks (lint, unit tests, rules tests, both builds, bundle isolation),
+# then rebuilds the demo bundle, re-checks it and deploys it. Keyless: GitHub's OIDC token is
+# exchanged for the demo deploy service account through Workload Identity Federation, which
+# only accepts this repository's "demo" environment on main (scripts/ci/setup-github-deploy.sh).
+name: Deploy demo
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One demo deploy at a time; a newer merge waits instead of cancelling a deploy halfway.
+concurrency:
+  group: deploy-demo
+  cancel-in-progress: false
+
+env:
+  FIREBASE_TOOLS_VERSION: 15.14.0
+  DEMO_PROJECT: sv-smart-aide-demo
+  DEMO_URL: https://demo.smarth.tech
+  DEMO_FUNCTIONS_URL: https://us-central1-sv-smart-aide-demo.cloudfunctions.net
+
+jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/pr-checks.yml
+
+  deploy:
+    name: Deploy to sv-smart-aide-demo
+    needs: checks
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: demo
+      url: https://demo.smarth.tech
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check deploy settings point at the demo project
+        env:
+          SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        run: |
+          node -e '
+            const rc = JSON.parse(require("fs").readFileSync(".firebaserc", "utf8"));
+            const sa = process.env.SERVICE_ACCOUNT || "";
+            const provider = process.env.PROVIDER || "";
+            const fail = (m) => { console.error(m); process.exit(1); };
+            if (rc.projects.demo !== process.env.DEMO_PROJECT) fail(".firebaserc alias demo must be " + process.env.DEMO_PROJECT);
+            if (!sa.endsWith("@" + process.env.DEMO_PROJECT + ".iam.gserviceaccount.com")) fail("GCP_DEPLOY_SERVICE_ACCOUNT in the demo environment must belong to " + process.env.DEMO_PROJECT);
+            if (!/^projects\/\d+\/locations\/global\/workloadIdentityPools\/[\w-]+\/providers\/[\w-]+$/.test(provider)) fail("GCP_WORKLOAD_IDENTITY_PROVIDER is missing or malformed");
+            console.log("Deploying to", rc.projects.demo, "as", sa);
+          '
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix functions
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools@${{ env.FIREBASE_TOOLS_VERSION }}
+
+      - name: Build demo bundle
+        run: npm run build:demo
+
+      - name: Demo bundle isolation
+        run: npm run check:bundle -- demo
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Deploy Hosting, Functions, Firestore and Storage rules
+        run: firebase deploy -P demo --only "hosting:demo,functions,firestore,storage" --non-interactive
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          headers="$(curl -fsSI "$DEMO_URL/")"
+          echo "$headers" | grep -qi '^x-robots-tag: noindex, nofollow' || { echo "noindex header missing"; exit 1; }
+          curl -fsS "$DEMO_URL/" | grep -q 'name="robots" content="noindex, nofollow"' || { echo "noindex meta missing"; exit 1; }
+          curl -fsS "$DEMO_URL/robots.txt" | grep -q 'Disallow: /' || { echo "robots.txt does not disallow"; exit 1; }
+          # A request with no access code is rejected before the code check, so it never counts toward the lockout.
+          body="$(curl -sS -X POST -H 'Content-Type: application/json' -d '{"data":{"persona":"admin"}}' "$DEMO_FUNCTIONS_URL/demoSignIn")"
+          echo "$body" | grep -q '"INVALID_ARGUMENT"' || { echo "demoSignIn did not answer from code: $body"; exit 1; }
+          status="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "$DEMO_FUNCTIONS_URL/stripeWebhook")"
+          [ "$status" = "404" ] || { echo "stripeWebhook should be 404 in demo, got $status"; exit 1; }
+          echo "Demo smoke test passed."
