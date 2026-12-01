@@ -97,6 +97,10 @@ async function recordDemoOutbox({ channel, summary, recipientUids, recipientEmai
 
 const outbound = createOutbound({ isLive: () => isLive(), recordSimulation: recordDemoOutbox });
 
+// Public access: every onRequest function sets invoker: 'public' explicitly, because the Firebase
+// CLI re-applies Cloud Run public access on update only when the invoker is explicit. onCall
+// ignores the option; the CLI makes callables public only when it first creates them. In both
+// cases authorization happens in code (role checks, Stripe signatures, Turnstile, rejectUnlessLive).
 // Production-only HTTP endpoints (public website hooks, Stripe webhook) answer 404 elsewhere.
 // They stay exported everywhere so a deploy can never delete them from production by mistake.
 function rejectUnlessLive(res) {
@@ -1306,7 +1310,7 @@ async function recordCheckoutPayment(session, paymentMethodType) {
   });
 }
 
-exports.stripeWebhook = onRequest({ secrets: [stripeSecretKey, stripeWebhookSecret] }, async (req, res) => {
+exports.stripeWebhook = onRequest({ invoker: 'public', secrets: [stripeSecretKey, stripeWebhookSecret] }, async (req, res) => {
   if (rejectUnlessLive(res)) return;
   if (req.method !== 'POST') {
     res.status(405).end();
@@ -1497,7 +1501,7 @@ const { validateReview, toPublicReview } = require('./reviews');
 const { googleReviewsFromPlace, fetchGooglePlace } = require('./googleReviews');
 const WEBSITE_ORIGINS = ['https://www.siliconvalleysmarthands.com', 'https://sv-smart-hands-website-dbc85.web.app'];
 
-exports.submitWebsiteReview = onRequest({ cors: WEBSITE_ORIGINS, secrets: [turnstileSecretKey] }, async (req, res) => {
+exports.submitWebsiteReview = onRequest({ invoker: 'public', cors: WEBSITE_ORIGINS, secrets: [turnstileSecretKey] }, async (req, res) => {
   if (rejectUnlessLive(res)) return;
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -1538,7 +1542,7 @@ async function loadGoogleReviews() {
   }
 }
 
-exports.listApprovedReviews = onRequest({ cors: WEBSITE_ORIGINS, secrets: [googlePlacesApiKey, googlePlaceId] }, async (req, res) => {
+exports.listApprovedReviews = onRequest({ invoker: 'public', cors: WEBSITE_ORIGINS, secrets: [googlePlacesApiKey, googlePlaceId] }, async (req, res) => {
   if (rejectUnlessLive(res)) return;
   if (req.method !== 'GET') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -1553,7 +1557,7 @@ exports.listApprovedReviews = onRequest({ cors: WEBSITE_ORIGINS, secrets: [googl
   return res.status(200).json({ reviews: [...website, ...google.reviews], google: google.summary });
 });
 
-exports.createJobFromWebsite = onRequest({ cors: ['https://www.siliconvalleysmarthands.com'], secrets: [turnstileSecretKey] }, async (req, res) => {
+exports.createJobFromWebsite = onRequest({ invoker: 'public', cors: ['https://www.siliconvalleysmarthands.com'], secrets: [turnstileSecretKey] }, async (req, res) => {
   if (rejectUnlessLive(res)) return;
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
