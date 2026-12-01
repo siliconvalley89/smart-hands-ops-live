@@ -1,0 +1,8 @@
+# Media and documents are binary: never convert line endings (a CRLF rewrite breaks PDF byte
+# offsets). Generated PDFs are plain ASCII, so Git can't detect them as binary on its own.
+*.pdf  binary
+*.jpg  binary
+*.jpeg binary
+*.png  binary
+*.ico  binary
+*.webp binary
