@@ -184,6 +184,22 @@ function App() {
   const [savedRoles, setSavedRoles] = useState({});
   const [requestFormOpen, setRequestFormOpen] = useState(false);
   const [staffTab, setStaffTab] = useState('dispatch');
+
+  // A different signed-in user (sign-out, or switching demo personas without the logout button)
+  // starts from a clean view: no error banner, expanded cards or open panels from the last user.
+  const signedInUid = firebaseUser?.uid || null;
+  const [viewUid, setViewUid] = useState(signedInUid);
+  if (viewUid !== signedInUid) {
+    setViewUid(signedInUid);
+    setAppError('');
+    setExpandedJobIds([]);
+    setShowJobsPanel(false);
+    setShowCompletedJobsPanel(false);
+    setShowAddUserPanel(false);
+    setShowUsersPanel(false);
+    setRequestFormOpen(false);
+    setStaffTab('dispatch');
+  }
   const [editingJobId, setEditingJobId] = useState(null);
   const [jobEdits, setJobEdits] = useState({});
   const [verifyMessage, setVerifyMessage] = useState('');
