@@ -52,7 +52,7 @@ setup_project() {
       --workload-identity-pool "$POOL" >/dev/null 2>&1 ||
     gcloud iam workload-identity-pools providers create-oidc "$PROVIDER" --project "$project_id" --location global \
       --workload-identity-pool "$POOL" \
-      --display-name "${REPO} (${environment})" \
+      --display-name "GitHub Actions OIDC" \
       --issuer-uri "https://token.actions.githubusercontent.com" \
       --attribute-mapping "google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.environment=assertion.environment,attribute.ref=assertion.ref" \
       --attribute-condition "assertion.repository == '${REPO}' && assertion.environment == '${environment}' && assertion.ref == 'refs/heads/main'"
