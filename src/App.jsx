@@ -74,6 +74,10 @@ const DemoOutboxToasts = import.meta.env.VITE_APP_ENV === 'demo'
 const DemoAccessGate = import.meta.env.VITE_APP_ENV === 'demo'
   ? lazy(() => import('./demo/DemoAccessGate'))
   : null;
+// Demo builds give admins a log of everything that would have been sent in production.
+const SimulatedNotifications = import.meta.env.VITE_APP_ENV === 'demo'
+  ? lazy(() => import('./demo/SimulatedNotifications'))
+  : null;
 const DispatchMap = lazy(() => import('./features/DispatchMap'));
 const MaintenanceContracts = lazy(() => import('./features/MaintenanceContracts'));
 const LazyFallback = <p className="text-sm text-slate-400">Loading…</p>;
@@ -1013,6 +1017,7 @@ function App() {
     { key: 'quotes', label: 'Quotes' },
     ...(isAdmin ? [{ key: 'contracts', label: 'Contracts' }, { key: 'money', label: 'Money' }, { key: 'reviews', label: 'Reviews' }] : []),
     { key: 'team', label: 'Team & tools' },
+    ...(SimulatedNotifications && isAdmin ? [{ key: 'simulated', label: 'Simulated sends' }] : []),
   ];
   const showStaffTab = (tab) => !canStaffManage || staffTab === tab;
 
@@ -1473,6 +1478,9 @@ function App() {
         {isAdmin && showStaffTab('team') && <Suspense fallback={LazyFallback}><PartsInventory parts={parts} /></Suspense>}
         {canStaffManage && showStaffTab('quotes') && <QuotesPanel email={firebaseUser?.email || ''} isAdmin={isAdmin} />}
         {isAdmin && showStaffTab('reviews') && <ReviewsPanel email={firebaseUser?.email || ''} />}
+        {SimulatedNotifications && isAdmin && showStaffTab('simulated') && (
+          <Suspense fallback={LazyFallback}><SimulatedNotifications /></Suspense>
+        )}
 
         {canStaffManage && showStaffTab('jobs') && (
           <RescheduleRequests activeJobs={activeJobs} jobs={jobs} askConfirm={askConfirm} setAppError={setAppError} />

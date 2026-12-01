@@ -36,7 +36,7 @@ The build fails if the mode, `VITE_APP_ENV` and project ID don't match (`config/
 - Production: `npm run build && firebase deploy -P prod --only functions,firestore:rules,hosting:prod`
 - Demo: `npm run build:demo && firebase deploy -P demo --only functions,firestore,storage,hosting:demo`
 
-Outside production, Cloud Functions never send email, push notifications, SMS or payments (`functions/outbound.js`); they record a simulated send in `demoOutbox` instead.
+Outside production, Cloud Functions never send email, push notifications, SMS or payments (`functions/outbound.js`); they record a simulated send in `demoOutbox` instead, with the channel, summary, timestamp and each recipient's name and address. In the demo, recipients see these as "Demo Mode" toasts and admins get a **Simulated sends** tab listing all of them (demo builds only; resets clear the log).
 
 ## Pull request checks
 
