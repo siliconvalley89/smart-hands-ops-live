@@ -39,8 +39,17 @@ const PERSONAS = Object.freeze({
     email: 'client@sv-demo.example',
     displayName: 'Casey Client (Demo)',
     role: 'client',
-    label: 'Client',
-    description: 'Client portal for Example Compute Co. (Demo): jobs, approvals, invoices.',
+    label: 'Client, Example Compute',
+    description: 'Client portal for Example Compute Co. (Demo): jobs, sign-off, invoices and online payment.',
+  }),
+  // A second client company, to show that each client portal sees only its own jobs.
+  clientSample: Object.freeze({
+    uid: 'demo-client-sample',
+    email: 'ops@sample-ridge.example',
+    displayName: 'Sam Ridge (Demo)',
+    role: 'client',
+    label: 'Client, Sample Ridge Labs',
+    description: 'A second client portal: only Sample Ridge Labs (Demo) jobs, including an overdue invoice.',
   }),
 });
 

@@ -53,3 +53,7 @@ One-time demo project setup:
 1. Set the shared code (never commit it): `firebase functions:secrets:set DEMO_ACCESS_CODE --project sv-smart-aide-demo`
 2. Let functions mint sign-in tokens: in Google Cloud IAM, grant the default compute service account (`<project-number>-compute@developer.gserviceaccount.com`) the **Service Account Token Creator** role on itself, and enable the IAM Service Account Credentials API.
 3. In Firebase Authentication, disable the Email/Password provider: demo sign-in uses custom tokens only.
+4. Allow the demo site to download Storage files (photo downloads use direct reads, which need CORS). In Cloud Shell, from a copy of this repo:
+   `gcloud storage buckets update gs://sv-smart-aide-demo.firebasestorage.app --cors-file=storage-cors.demo.json`
+
+Demo builds also swap in DEMO-banded icons and a manifest named "SV Smart Aide DEMO" (regenerate the icons with `scripts/demo/make-demo-icons.ps1`), and demo invoice PDFs carry a "DEMO — NOT A REAL INVOICE" watermark with the bank block labelled as fictional. There are two client personas (Example Compute and Sample Ridge Labs) to show that each client portal sees only its own jobs.

@@ -19,7 +19,7 @@ const CLIENTS = Object.freeze({
   },
   sample: {
     client: 'Sample Ridge Labs (Demo)',
-    clientEmail: 'ops@sample-ridge.example',
+    clientEmail: PERSONAS.clientSample.email,
     clientPhone: '(669) 555-0117',
     location: '450 Sample Ridge Dr, San Jose, CA (fictional)',
     lat: 37.3702,

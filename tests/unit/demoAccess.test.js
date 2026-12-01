@@ -78,14 +78,15 @@ describe('lockout', () => {
 });
 
 describe('personas', () => {
-  it('maps each persona key to the role of the same name', () => {
-    expect(PERSONA_KEYS).toEqual(['admin', 'adminAssistant', 'tech', 'seniorConsultant', 'client']);
-    for (const key of PERSONA_KEYS) expect(PERSONAS[key].role).toBe(key);
+  it('offers six personas covering every role, with two separate clients', () => {
+    expect(PERSONA_KEYS).toEqual(['admin', 'adminAssistant', 'tech', 'seniorConsultant', 'client', 'clientSample']);
+    expect(PERSONA_KEYS.map((key) => PERSONAS[key].role)).toEqual(['admin', 'adminAssistant', 'tech', 'seniorConsultant', 'client', 'client']);
     expect(new Set(PERSONA_UIDS).size).toBe(PERSONA_KEYS.length);
+    expect(new Set(PERSONA_KEYS.map((key) => PERSONAS[key].email)).size).toBe(PERSONA_KEYS.length);
   });
 
   it('uses only reserved .example email addresses', () => {
-    for (const key of PERSONA_KEYS) expect(PERSONAS[key].email).toMatch(/@sv-demo\.example$/);
+    for (const key of PERSONA_KEYS) expect(PERSONAS[key].email).toMatch(/\.example$/);
   });
 
   it('never exposes UIDs or emails to the sign-in screen', () => {
