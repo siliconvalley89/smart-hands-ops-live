@@ -304,10 +304,22 @@ function buildReviews(nowMs) {
   ];
 }
 
+// Field jobs a technician still has to check in to or out of. The fictional sites are not where a
+// presenter is, so "Allow check-in from anywhere" starts ticked; untick it live to show the
+// 1,000 ft geofence block.
+const GEOFENCE_FREE_STATUSES = Object.freeze(['Assigned', 'Dispatched', 'En Route', 'On Site']);
+
+const invoicePath = (jobId) => `invoices/${jobId}.pdf`; // same as invoiceStoragePath in src/lib/invoice.js
+
 function buildDemoData(nowMs = Date.now()) {
   const jobs = buildJobs(nowMs);
 
   for (const entry of jobs) {
+    if (GEOFENCE_FREE_STATUSES.includes(entry.data.status)) entry.data.geofenceOverride = true;
+    // Signed-off, invoiced jobs get the saved invoice PDF the reset renders (functions/demo/invoices.js).
+    entry.invoice = entry.data.adminSignedOff && entry.data.invoiceSent ? { path: invoicePath(entry.id) } : null;
+    if (entry.invoice) entry.data.invoicePdfPath = entry.invoice.path;
+
     const money = MONEY[entry.id] || {};
     const consumables = money.consumables || [];
     entry.billing = money.billing ? {
@@ -405,4 +417,4 @@ function buildDemoData(nowMs = Date.now()) {
   };
 }
 
-module.exports = { buildDemoData, CLIENTS, TECHS, PARTS, MEDIA, SHARED_SERIAL, SECOND_SERIAL };
+module.exports = { buildDemoData, CLIENTS, TECHS, PARTS, MEDIA, SHARED_SERIAL, SECOND_SERIAL, GEOFENCE_FREE_STATUSES };
