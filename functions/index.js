@@ -18,11 +18,11 @@ const { REVERT_FIELDS, getTargetWindowMs, hasTechConflict, needsConflictCheck, t
 const { FIELD_ROLES, parseStaffAccount } = require('./accounts');
 const { FREQUENCIES, advanceOccurrence, dueOccurrences } = require('./contracts');
 const { messagePushTarget, clientMessageRecipient, messagePushText } = require('./messages');
-const { isLive, isDemo, currentProjectId } = require('./environment');
+const { isLive, isDemo, currentProjectId, appUrl } = require('./environment');
 const { createOutbound, emailSummary } = require('./outbound');
 const { PERSONAS, PERSONA_UIDS, publicPersonaList } = require('./demo/personas');
 const { parseDemoSignInRequest, codesMatch, lockoutStatus, stateAfterFailure, clientIpKey } = require('./demo/access');
-const { resetDemoData } = require('./demo/reset');
+const { resetDemoData, ensurePersonaReady } = require('./demo/reset');
 const { RESET_DOC, writtenDuringReset } = require('./demo/resetWindow');
 
 const WEBSITE_INTAKE_LIMIT = 10;
@@ -855,7 +855,7 @@ async function sendInvoiceEmail(jobId, job) {
       to_name:      job.client || 'Valued Customer',
       job_id:       jobId,
       amount_due:   `$${balance.toFixed(2)}`,
-      invoice_link: 'https://smart-hands-live.web.app',
+      invoice_link: appUrl(),
     });
   } catch (err) {
     console.error(`Invoice email failed for job ${jobId}:`, err.message);
@@ -1686,7 +1686,10 @@ if (isDemo()) {
 
     if (!parsed.persona) return { personas: publicPersonaList() };
     const persona = PERSONAS[parsed.persona];
-    return { token: await getAuth().createCustomToken(persona.uid) };
+    // Covers personas added after the last reset (the next reset recreates them anyway).
+    await ensurePersonaReady({ db, auth: getAuth(), persona });
+    // demoPersona lets the banner tell personas that share a role (two clients) apart.
+    return { token: await getAuth().createCustomToken(persona.uid, { demoPersona: parsed.persona }) };
   });
 
   // Admin-only "Reset demo data" button.

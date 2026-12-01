@@ -14,18 +14,28 @@ export default function DemoBanner() {
   const { accessCode, personas } = useDemoSession();
   const [collapsed, setCollapsed] = useState(false);
   const [role, setRole] = useState(null);
+  const [personaKey, setPersonaKey] = useState(null);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
 
   useEffect(() => onIdTokenChanged(auth, async (user) => {
-    if (!user) return setRole(null);
-    try {
-      setRole((await user.getIdTokenResult()).claims.role || null);
-    } catch {
+    const clear = () => {
       setRole(null);
+      setPersonaKey(null);
+    };
+    if (!user) return clear();
+    try {
+      const { claims } = await user.getIdTokenResult();
+      setRole(claims.role || null);
+      // Set by demoSignIn; two personas can share a role (the two clients).
+      setPersonaKey(claims.demoPersona || null);
+    } catch {
+      clear();
     }
   }), []);
+
+  const current = personas.some((p) => p.key === personaKey) ? personaKey : '';
 
   // Sticky app headers offset themselves by this height (see the nav in App.jsx).
   useEffect(() => {
@@ -91,12 +101,12 @@ export default function DemoBanner() {
           <label className="flex items-center gap-1">
             <span className="hidden sm:inline">View as</span>
             <select
-              value={personas.some((p) => p.key === role) ? role : ''}
+              value={current}
               disabled={busy === 'switch'}
               onChange={(e) => switchTo(e.target.value)}
               className="rounded-lg border border-slate-950 bg-amber-100 px-2 py-1 text-slate-950"
             >
-              {!personas.some((p) => p.key === role) && <option value="">Choose role</option>}
+              {!current && <option value="">Choose role</option>}
               {personas.map((persona) => <option key={persona.key} value={persona.key}>{persona.label}</option>)}
             </select>
           </label>

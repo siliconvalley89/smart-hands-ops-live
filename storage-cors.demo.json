@@ -1,0 +1,14 @@
+[
+  {
+    "origin": [
+      "https://demo.smarth.tech",
+      "https://sv-smart-aide-demo.web.app",
+      "https://sv-smart-aide-demo.firebaseapp.com",
+      "http://localhost:5173",
+      "http://localhost:4173"
+    ],
+    "method": ["GET", "HEAD"],
+    "responseHeader": ["Content-Type", "Authorization"],
+    "maxAgeSeconds": 3600
+  }
+]

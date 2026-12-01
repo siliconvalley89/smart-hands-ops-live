@@ -7,6 +7,10 @@ import { loadImageDataUrl } from './media';
 import { BUSINESS_NAME } from './branding';
 import { calcInvoiceTotal } from './invoiceTotals';
 import { addPacificDays, formatPacificDate, pacificDayOf, pacificToMs } from './pacificTime';
+import { DEMO_PAYMENT_HEADING, addDemoWatermark } from './invoiceDemo';
+
+// Compared directly so production builds fold this to false and drop the demo branches.
+const DEMO_BUILD = import.meta.env.VITE_APP_ENV === 'demo';
 
 export const NET_TERMS_DAYS = 30;
 
@@ -166,7 +170,7 @@ export const buildInvoicePdf = async (job) => {
   pdf.setDrawColor(...rule);
   pdf.roundedRect(left, y, width, boxHeight, 6, 6, 'FD');
   setText(9, 'bold', accent);
-  pdf.text('PAYMENT DETAILS', left + 14, y + 18);
+  pdf.text(DEMO_BUILD ? DEMO_PAYMENT_HEADING : 'PAYMENT DETAILS', left + 14, y + 18);
   [left + 14, left + 14 + width / 2].forEach((x, columnIndex) => {
     let itemY = y + 36;
     paymentColumns[columnIndex].forEach(({ label, lines }) => {
@@ -180,6 +184,7 @@ export const buildInvoicePdf = async (job) => {
 
   setText(9, 'normal', muted);
   pdf.text('Thank you for choosing Silicon Valley Smart Hands LLC.', pageWidth / 2, pageHeight - 40, { align: 'center' });
+  if (DEMO_BUILD) addDemoWatermark(pdf);
   return pdf;
 };
 

@@ -165,6 +165,15 @@
               "value": "no-cache"
             }
           ]
+        },
+        {
+          "source": "/demo.webmanifest",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache"
+            }
+          ]
         }
       ]
     }

@@ -99,7 +99,16 @@ describe('demo seed data shape', () => {
 
   it('includes low-stock parts and one profile per persona', () => {
     expect(data.parts.some((part) => part.data.onHand < part.data.reorderPoint)).toBe(true);
-    expect(data.users.map((user) => user.data.role).sort()).toEqual(['admin', 'adminAssistant', 'client', 'seniorConsultant', 'tech']);
+    expect(data.users.map((user) => user.data.role).sort()).toEqual(['admin', 'adminAssistant', 'client', 'client', 'seniorConsultant', 'tech']);
+  });
+
+  it('gives each client persona its own jobs and an open invoice', () => {
+    for (const persona of [PERSONAS.client, PERSONAS.clientSample]) {
+      const own = data.jobs.filter((job) => job.data.clientEmail === persona.email);
+      expect(own.length).toBeGreaterThanOrEqual(3);
+      expect(own.some((job) => job.data.invoiceSent)).toBe(true);
+      expect(new Set(own.map((job) => job.data.client)).size).toBe(1);
+    }
   });
 });
 

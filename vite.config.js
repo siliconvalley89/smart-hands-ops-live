@@ -8,6 +8,50 @@ const SW_TEMPLATE = fileURLToPath(new URL('./src/sw/firebase-messaging-sw.templa
 const SW_FILE = 'firebase-messaging-sw.js'
 
 const ROBOTS_DISALLOW_ALL = 'User-agent: *\nDisallow: /\n'
+const DEMO_ASSETS = fileURLToPath(new URL('./src/demo/assets/', import.meta.url))
+const PROD_MANIFEST = fileURLToPath(new URL('./public/manifest.webmanifest', import.meta.url))
+
+// Files only demo builds ship: robots.txt, the DEMO-banded icons (scripts/demo/make-demo-icons.ps1)
+// and a manifest with a distinct app name, so an installed demo can't pass for the real app.
+function demoFiles() {
+  const png = (name) => ({ type: 'image/png', source: readFileSync(DEMO_ASSETS + name) })
+  const manifest = JSON.parse(readFileSync(PROD_MANIFEST, 'utf8'))
+  return {
+    'robots.txt': { type: 'text/plain', source: ROBOTS_DISALLOW_ALL },
+    'demo-favicon.png': png('demo-favicon.png'),
+    'icons/demo-icon-192.png': png('demo-icon-192.png'),
+    'icons/demo-icon-512.png': png('demo-icon-512.png'),
+    'demo.webmanifest': {
+      type: 'application/manifest+json',
+      source: JSON.stringify({
+        ...manifest,
+        name: 'SV Smart Aide DEMO',
+        short_name: 'Smart Aide DEMO',
+        description: 'Demo environment with fictional data. Not the live SV Smart Aide app.',
+        icons: [
+          { src: '/icons/demo-icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/icons/demo-icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        ],
+      }, null, 2),
+    },
+  }
+}
+
+// index.html links swapped in demo builds. Each one must match, so an index.html edit can't
+// silently ship the production icon or app name in the demo.
+const DEMO_HTML_SWAPS = [
+  ['<link rel="icon" type="image/jpeg" href="/favicon.jpg" />', '<link rel="icon" type="image/png" href="/demo-favicon.png" />'],
+  ['<link rel="apple-touch-icon" href="/icons/icon-192.png" />', '<link rel="apple-touch-icon" href="/icons/demo-icon-192.png" />'],
+  ['<link rel="manifest" href="/manifest.webmanifest" />', '<link rel="manifest" href="/demo.webmanifest" />'],
+  ['<meta name="apple-mobile-web-app-title" content="Smart Aide" />', '<meta name="apple-mobile-web-app-title" content="Smart Aide DEMO" />'],
+]
+
+function toDemoHtml(html) {
+  return DEMO_HTML_SWAPS.reduce((current, [from, to]) => {
+    if (!current.includes(from)) throw new Error(`Demo build: index.html no longer contains ${from}`)
+    return current.replace(from, to)
+  }, html)
+}
 
 // Renders the messaging service worker with this build's Firebase config. Demo builds
 // get no service worker, so they never register for push notifications, and are kept
@@ -33,10 +77,12 @@ function firebaseEnvPlugin(env) {
     name: 'sv-firebase-env',
     configureServer(server) {
       if (isDemo) {
-        server.middlewares.use('/robots.txt', (req, res) => {
-          res.setHeader('Content-Type', 'text/plain')
-          res.end(ROBOTS_DISALLOW_ALL)
-        })
+        for (const [fileName, { type, source }] of Object.entries(demoFiles())) {
+          server.middlewares.use(`/${fileName}`, (req, res) => {
+            res.setHeader('Content-Type', type)
+            res.end(source)
+          })
+        }
         return
       }
       server.middlewares.use(`/${SW_FILE}`, (req, res) => {
@@ -45,13 +91,18 @@ function firebaseEnvPlugin(env) {
         res.end(renderServiceWorker())
       })
     },
-    transformIndexHtml() {
+    transformIndexHtml(html) {
       if (!isDemo) return undefined
-      return [{ tag: 'meta', attrs: { name: 'robots', content: 'noindex, nofollow' }, injectTo: 'head-prepend' }]
+      return {
+        html: toDemoHtml(html),
+        tags: [{ tag: 'meta', attrs: { name: 'robots', content: 'noindex, nofollow' }, injectTo: 'head-prepend' }],
+      }
     },
     generateBundle() {
       if (isDemo) {
-        this.emitFile({ type: 'asset', fileName: 'robots.txt', source: ROBOTS_DISALLOW_ALL })
+        for (const [fileName, { source }] of Object.entries(demoFiles())) {
+          this.emitFile({ type: 'asset', fileName, source })
+        }
         return
       }
       if (emitServiceWorker) this.emitFile({ type: 'asset', fileName: SW_FILE, source: renderServiceWorker() })

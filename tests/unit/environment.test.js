@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const { LIVE_PROJECTS, DEMO_PROJECT, currentProjectId, isLive, isDemo } = require('../../functions/environment.js');
+const { LIVE_PROJECTS, DEMO_PROJECT, currentProjectId, isLive, isDemo, appUrl } = require('../../functions/environment.js');
 
 const PROD = LIVE_PROJECTS[0];
 
@@ -40,5 +40,17 @@ describe('isDemo', () => {
     expect(isDemo({ GCLOUD_PROJECT: DEMO_PROJECT })).toBe(true);
     expect(isDemo({ GCLOUD_PROJECT: PROD })).toBe(false);
     expect(isDemo({})).toBe(false);
+  });
+});
+
+describe('appUrl', () => {
+  it('links each project to its own app', () => {
+    expect(appUrl({ GCLOUD_PROJECT: PROD })).toBe('https://smart-hands-live.web.app');
+    expect(appUrl({ GCLOUD_PROJECT: DEMO_PROJECT })).toBe('https://demo.smarth.tech');
+  });
+
+  it('uses localhost in the emulator and the production app otherwise', () => {
+    expect(appUrl({ GCLOUD_PROJECT: DEMO_PROJECT, FUNCTIONS_EMULATOR: 'true' })).toBe('http://localhost:5173');
+    expect(appUrl({})).toBe('https://smart-hands-live.web.app');
   });
 });
