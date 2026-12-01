@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { collection, onSnapshot, doc, getCountFromServer, query, orderBy, limit, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { isFieldRole } from '../lib/roles';
+import { billingErrorShowsBanner, isAccessLost } from '../lib/listenerErrors';
 
 const scopedCompletedConstraints = (profile, firebaseUser) => {
   const email = profile?.email || firebaseUser?.email || '';
@@ -20,6 +21,19 @@ export default function useJobs({ profile, firebaseUser, showCompletedJobsPanel,
   const [completedJobsData, setCompletedJobsData] = useState([]);
   const [completedLoading, setCompletedLoading] = useState(false);
   const [completedTotal, setCompletedTotal] = useState(0);
+
+  // Per-job data belongs to the user who loaded it: drop it when a different user signs in
+  // (including a demo persona switch), so nothing carries over between accounts.
+  const userUid = firebaseUser?.uid || null;
+  const [dataUid, setDataUid] = useState(userUid);
+  if (dataUid !== userUid) {
+    setDataUid(userUid);
+    setJobBilling({});
+    setJobPayments({});
+    setJobConsumables({});
+    setDetailStatus({});
+    setCompletedJobsData([]);
+  }
 
   useEffect(() => {
     if (!profile?.role) return () => {};
@@ -129,7 +143,7 @@ export default function useJobs({ profile, firebaseUser, showCompletedJobsPanel,
         (error) => {
           console.error(`Unable to load consumables for job ${jobId}`, error);
           // Access is lost when a job is reassigned or completed; the jobs listener removes it shortly after
-          if (error?.code === 'permission-denied') {
+          if (isAccessLost(error)) {
             setJobConsumables((prev) => ({ ...prev, [jobId]: [] }));
             markLoaded(jobId, 'consumables');
             return;
@@ -150,6 +164,12 @@ export default function useJobs({ profile, firebaseUser, showCompletedJobsPanel,
           },
           (error) => {
             console.error(`Unable to load billing data for job ${jobId}`, error);
+            // Access lost (reassigned, signed out, persona switch, demo reset) is not a failure.
+            if (!billingErrorShowsBanner(error)) {
+              setJobBilling((prev) => ({ ...prev, [jobId]: {} }));
+              markLoaded(jobId, 'billing');
+              return;
+            }
             setAppError('Unable to load job billing data.');
           },
         ));
@@ -165,6 +185,11 @@ export default function useJobs({ profile, firebaseUser, showCompletedJobsPanel,
           },
           (error) => {
             console.error(`Unable to load payments for job ${jobId}`, error);
+            // Without this the job's details would wait forever for payments that can't load.
+            if (isAccessLost(error)) {
+              setJobPayments((prev) => ({ ...prev, [jobId]: [] }));
+              markLoaded(jobId, 'payments');
+            }
           },
         ));
       }
