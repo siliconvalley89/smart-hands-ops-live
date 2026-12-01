@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const { buildDemoData, SHARED_SERIAL } = require('../../functions/demo/seedData.js');
+const { buildDemoData, SHARED_SERIAL, MEDIA } = require('../../functions/demo/seedData.js');
+const { validateReview } = require('../../functions/reviews.js');
 const { PERSONAS } = require('../../functions/demo/personas.js');
 const { assertDemoProject, withinReset, writtenDuringReset, DELETE_GRACE_MS } = require('../../functions/demo/resetWindow.js');
 
@@ -109,6 +111,124 @@ describe('demo seed data shape', () => {
       expect(own.some((job) => job.data.invoiceSent)).toBe(true);
       expect(new Set(own.map((job) => job.data.client)).size).toBe(1);
     }
+  });
+});
+
+describe('expanded demo dataset (B2)', () => {
+  const jobsById = new Map(data.jobs.map((job) => [job.id, job]));
+
+  it('leaves at least one technician free right now, so a live request can be auto-assigned', () => {
+    const underway = new Set(data.jobs
+      .filter((job) => ['En Route', 'On Site'].includes(job.data.status) || Math.abs(job.data.scheduledFor.getTime() - NOW) < 2 * 60 * 60 * 1000)
+      .filter((job) => !['Completed', 'Ready for Signoff'].includes(job.data.status))
+      .map((job) => job.data.assignedTechEmail));
+    expect(data.technicians.some((tech) => !underway.has(tech.data.email))).toBe(true);
+  });
+
+  it('has 25 to 30 jobs with unique ids', () => {
+    expect(data.jobs.length).toBeGreaterThanOrEqual(25);
+    expect(data.jobs.length).toBeLessThanOrEqual(30);
+    expect(jobsById.size).toBe(data.jobs.length);
+  });
+
+  it('has a draft, a sent quote the Example Compute client can accept, and an accepted quote linked to its job', () => {
+    const byStatus = Object.fromEntries(data.quotes.map((quote) => [quote.data.status, quote.data]));
+    expect(Object.keys(byStatus).sort()).toEqual(['Accepted', 'Draft', 'Sent']);
+    expect(byStatus.Sent.clientEmail).toBe(PERSONAS.client.email);
+    expect(byStatus.Sent.validUntil.getTime()).toBeGreaterThan(NOW);
+    expect(jobsById.get(byStatus.Accepted.jobId)?.data.clientEmail).toBe(byStatus.Accepted.clientEmail);
+    for (const quote of data.quotes) {
+      expect(quote.data.lines.length).toBeGreaterThan(0);
+      for (const line of quote.data.lines) expect(line).toEqual({ description: expect.any(String), qty: expect.any(Number), unitPrice: expect.any(Number) });
+    }
+  });
+
+  it('keeps maintenance contracts valid and outside the 7-day lead window, so nightly runs add no visits', () => {
+    for (const contract of data.maintenanceContracts) {
+      expect(['weekly', 'monthly']).toContain(contract.data.frequency);
+      expect(typeof contract.data.lat).toBe('number');
+      expect(contract.data.nextRunAt.getTime() - NOW).toBeGreaterThan(7 * DAY);
+    }
+    expect(data.maintenanceContracts.map((c) => c.data.active).sort()).toEqual([false, true]);
+  });
+
+  it('has open, approved and declined reschedule requests on the requesting client\'s own jobs', () => {
+    expect(data.rescheduleRequests.map((r) => r.data.status).sort()).toEqual(['Approved', 'Declined', 'Open']);
+    for (const request of data.rescheduleRequests) {
+      expect(jobsById.get(request.data.jobId)?.data.clientEmail).toBe(request.data.clientEmail);
+    }
+    const open = data.rescheduleRequests.find((r) => r.data.status === 'Open');
+    expect(['Pending', 'Assigned', 'Dispatched']).toContain(jobsById.get(open.data.jobId).data.status);
+  });
+
+  it('has pending and approved website reviews that pass the review validator', () => {
+    expect(data.reviews.map((r) => r.data.status).sort()).toEqual(['approved', 'approved', 'pending']);
+    for (const review of data.reviews) expect(validateReview(review.data).error).toBeUndefined();
+  });
+
+  it('writes chat threads only between people who can read them', () => {
+    const staff = ['admin', 'adminAssistant'];
+    for (const job of data.jobs) {
+      for (const message of job.messages) {
+        const fromAssignedTech = ['tech', 'seniorConsultant'].includes(message.data.authorRole) && message.data.authorEmail === job.data.assignedTechEmail;
+        expect(staff.includes(message.data.authorRole) || fromAssignedTech).toBe(true);
+      }
+      for (const message of job.clientMessages) {
+        const fromOwnClient = message.data.authorRole === 'client' && message.data.authorEmail === job.data.clientEmail;
+        expect(staff.includes(message.data.authorRole) || fromOwnClient).toBe(true);
+      }
+      if (job.messages.length) expect(job.data.lastMessageAt).toEqual(job.messages.at(-1).data.createdAt);
+      if (job.clientMessages.length) expect(job.data.lastClientMessageAt).toEqual(job.clientMessages.at(-1).data.createdAt);
+    }
+    expect(data.jobs.some((job) => job.messages.length)).toBe(true);
+    expect(data.jobs.some((job) => job.clientMessages.length)).toBe(true);
+  });
+});
+
+describe('seeded before/after photos and attachments', () => {
+  const photosOf = (id) => data.jobs.find((job) => job.id === id).photos.map((p) => p.data.type).sort();
+
+  it('puts before and after photos on the Ready for Signoff job and three completed jobs', () => {
+    const withPairs = data.jobs.filter((job) => photosOf(job.id).join() === 'after,before');
+    expect(withPairs.map((job) => job.data.status).sort()).toEqual(['Completed', 'Completed', 'Completed', 'Ready for Signoff']);
+  });
+
+  it('puts only a before photo on the On Site job, so checkout is blocked until an after photo is added', () => {
+    const onSite = data.jobs.filter((job) => job.data.status === 'On Site');
+    expect(onSite).toHaveLength(1);
+    expect(photosOf(onSite[0].id)).toEqual(['before']);
+    expect(onSite[0].data.photoCounts).toMatchObject({ before: 1, after: 0 });
+    expect(onSite[0].data.assignedTechEmail).toBe(PERSONAS.tech.email);
+  });
+
+  it('stores media under the job\'s own folder with counts that match', () => {
+    for (const job of data.jobs) {
+      for (const item of [...job.photos, ...job.files]) expect(item.data.path).toMatch(new RegExp(`^jobs/${job.id}/[\\w.-]+$`));
+      if (job.photos.length || job.files.length) {
+        expect(job.data.photoCounts).toEqual({
+          before: job.photos.filter((p) => p.data.type === 'before').length,
+          after: job.photos.filter((p) => p.data.type === 'after').length,
+          files: job.files.length,
+        });
+      }
+    }
+  });
+
+  it('uses the six lightweight generated JPEGs and small sample PDFs from functions/demo/media', () => {
+    const jpgs = Object.values(MEDIA).filter((name) => name.endsWith('.jpg'));
+    expect(jpgs).toHaveLength(6);
+    for (const name of jpgs) {
+      const bytes = readFileSync(new URL(`../../functions/demo/media/${name}`, import.meta.url));
+      expect([bytes[0], bytes[1], bytes[2]]).toEqual([0xff, 0xd8, 0xff]);
+      expect(bytes.length).toBeLessThanOrEqual(80 * 1024);
+    }
+    for (const name of Object.values(MEDIA).filter((n) => n.endsWith('.pdf'))) {
+      const bytes = readFileSync(new URL(`../../functions/demo/media/${name}`, import.meta.url));
+      expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+      expect(bytes.length).toBeLessThan(20 * 1024);
+    }
+    const used = new Set(data.jobs.flatMap((job) => [...job.photos, ...job.files].map((item) => item.source)));
+    for (const name of used) expect(Object.values(MEDIA)).toContain(name);
   });
 });
 
