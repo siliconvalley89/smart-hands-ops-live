@@ -36,6 +36,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
 
       - name: Set up Java (Firestore emulator)
         uses: actions/setup-java@v4
@@ -50,7 +53,9 @@ jobs:
           key: firebase-emulators-${{ runner.os }}-${{ env.FIREBASE_TOOLS_VERSION }}
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          npm ci
+          npm ci --prefix functions
 
       - name: Install Firebase CLI
         run: npm install --global firebase-tools@${{ env.FIREBASE_TOOLS_VERSION }}
@@ -63,6 +68,11 @@ jobs:
 
       - name: Firestore and Storage rules tests (emulators)
         run: npm run test:rules
+
+      # Deploys need a Secret Manager value for every secret the functions declare; production
+      # must never declare a demo-only secret or export demo-only functions.
+      - name: Functions declare only their own project's secrets
+        run: npm run check:functions
 
       - name: Production build
         run: npm run build

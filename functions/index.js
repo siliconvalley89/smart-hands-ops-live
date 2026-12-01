@@ -1658,7 +1658,6 @@ exports.createJobFromWebsite = onRequest({ invoker: 'public', cors: ['https://ww
 // ── Demo project only: gated persona sign-in and data reset ─────────────────────
 // Exported only when deploying to the demo project (the Firebase CLI passes GCLOUD_PROJECT to
 // function discovery), and every handler re-checks isDemo() at runtime. Production never has them.
-const demoAccessCode = defineSecret('DEMO_ACCESS_CODE');
 
 const runDemoReset = (reason) => resetDemoData({
   db: getFirestore(),
@@ -1681,6 +1680,10 @@ async function ensureDemoSeeded() {
 }
 
 if (isDemo()) {
+  // Declared here, not at the top level: firebase-functions registers every declared secret when the
+  // file loads, and the Firebase CLI then requires it in Secret Manager. Production has no such secret.
+  const demoAccessCode = defineSecret('DEMO_ACCESS_CODE');
+
   // Shared access code -> persona list (no persona) or a custom sign-in token (persona key).
   exports.demoSignIn = onCall({ secrets: [demoAccessCode], timeoutSeconds: 300, maxInstances: 5 }, async (request) => {
     if (!isDemo()) throw new HttpsError('not-found', 'Not found.');
