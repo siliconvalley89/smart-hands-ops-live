@@ -42,8 +42,10 @@ setup_project() {
   sa="${sa_name}@${project_id}.iam.gserviceaccount.com"
   echo "=== ${project_id} (${project_number}) -> GitHub environment '${environment}'"
 
+  # cloudbilling: firebase deploy reads the project's billing info (Blaze check) before a
+  # functions deploy, and the deploy account cannot enable APIs itself.
   gcloud services enable iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com \
-    cloudresourcemanager.googleapis.com --project "$project_id"
+    cloudresourcemanager.googleapis.com cloudbilling.googleapis.com --project "$project_id"
 
   gcloud iam workload-identity-pools describe "$POOL" --project "$project_id" --location global >/dev/null 2>&1 ||
     gcloud iam workload-identity-pools create "$POOL" --project "$project_id" --location global \

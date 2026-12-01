@@ -12,7 +12,7 @@ Both deploy jobs run the full PR checks first, rebuild the bundle, run the bundl
 
 ## 1. Google Cloud (Cloud Shell, as Owner of both projects)
 
-Copy `scripts/ci/setup-github-deploy.sh` into Cloud Shell and run `bash setup-github-deploy.sh`. Per project, and only inside that project, it creates:
+Copy `scripts/ci/setup-github-deploy.sh` into Cloud Shell and run `bash setup-github-deploy.sh`. Per project it first enables the APIs the setup and the deploys need: IAM, IAM Service Account Credentials, Security Token Service, Cloud Resource Manager, and **Cloud Billing** (`firebase deploy` reads the project's billing info before deploying functions, and the deploy account cannot enable APIs itself). Then, only inside that project, it creates:
 
 - Workload Identity pool `github` with OIDC provider `smart-hands-ops-live`, accepting only tokens where `repository == siliconvalley89/smart-hands-ops-live`, `environment` is that project's GitHub environment, and `ref == refs/heads/main`;
 - service account `github-deploy-demo@sv-smart-aide-demo…` or `github-deploy-prod@smart-hands-live…` with project-level deploy roles in its own project only;
