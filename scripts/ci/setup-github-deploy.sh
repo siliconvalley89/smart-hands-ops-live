@@ -26,10 +26,11 @@ COMMON_ROLES=(
   roles/artifactregistry.reader      # build-image cleanup policy check
   roles/firebase.viewer              # read the Firebase project and its config
   roles/serviceusage.serviceUsageConsumer  # check required APIs are enabled
+  roles/datastore.indexAdmin         # firebase deploy checks datastore.indexes.* for any firestore target,
+                                     # including production's firestore:rules-only deploy
 )
-# Extra roles only the demo deploy needs (it also deploys Firestore indexes and Storage rules):
+# Extra roles only the demo deploy needs (it also deploys Storage rules):
 DEMO_EXTRA_ROLES=(
-  roles/datastore.indexAdmin         # firestore.indexes.json
   roles/firebasestorage.viewer       # find the default bucket for storage.rules
 )
 
@@ -71,6 +72,17 @@ setup_project() {
   gcloud iam service-accounts add-iam-policy-binding "${project_number}-compute@developer.gserviceaccount.com" \
     --project "$project_id" --member "serviceAccount:${sa}" --role roles/iam.serviceAccountUser --quiet >/dev/null
   echo "  granted roles/iam.serviceAccountUser on the functions runtime account"
+
+  # `firebase deploy` also checks actAs on the App Engine default account before any functions
+  # deploy (lib/commands/deploy.js -> checkServiceAccountIam), even for 2nd gen functions.
+  local appspot_sa="${project_id}@appspot.gserviceaccount.com"
+  if gcloud iam service-accounts describe "$appspot_sa" --project "$project_id" >/dev/null 2>&1; then
+    gcloud iam service-accounts add-iam-policy-binding "$appspot_sa" \
+      --project "$project_id" --member "serviceAccount:${sa}" --role roles/iam.serviceAccountUser --quiet >/dev/null
+    echo "  granted roles/iam.serviceAccountUser on ${appspot_sa}"
+  else
+    echo "  note: ${appspot_sa} does not exist; the CLI's actAs check skips it"
+  fi
 
   # Only this repo's jobs running in this GitHub Environment may impersonate the deploy account.
   gcloud iam service-accounts add-iam-policy-binding "$sa" --project "$project_id" \
