@@ -38,6 +38,10 @@ The build fails if the mode, `VITE_APP_ENV` and project ID don't match (`config/
 
 Outside production, Cloud Functions never send email, push notifications, SMS or payments (`functions/outbound.js`); they record a simulated send in `demoOutbox` instead.
 
+## Pull request checks
+
+`.github/workflows/pr-checks.yml` runs on every pull request into `main`: lint, unit tests, Firestore and Storage rules tests in the emulators, the production and demo builds, and `npm run check:bundle -- <production|demo>` after each build. The bundle check fails if a build contains the other environment's Firebase identifiers, if the production build contains any demo code, assets or no-index markers, or if the demo build is missing them. The workflow uses no credentials or secrets and never deploys.
+
 ## Demo environment
 
 The demo build shows a persistent **DEMO ENVIRONMENT** banner and replaces the password login with a shared access code and one-click personas (Admin, Admin Assistant, Technician, Senior Consultant, Client). These functions exist only in the demo project:

@@ -33,7 +33,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['vite.config.js', 'config/**/*.js'],
+    files: ['vite.config.js', 'config/**/*.js', 'scripts/**/*.js'],
     languageOptions: {
       globals: globals.node,
     },
