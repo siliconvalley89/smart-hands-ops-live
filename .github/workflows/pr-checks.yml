@@ -1,17 +1,20 @@
 # Checks every pull request into main. Credential-free on purpose: no Google Cloud auth, no
 # secrets and no deploy steps. The rules tests run in the local emulators under the offline
 # "demo-" project ID, so nothing here can reach the production or demo Firebase projects.
+# The deploy workflows call this same workflow first, so every deploy is gated by these checks.
 name: PR checks
 
 on:
   pull_request:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
+# Pull requests cancel their own superseded runs; deploy runs (workflow_call) never share a group.
 concurrency:
-  group: pr-checks-${{ github.event.pull_request.number }}
+  group: pr-checks-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 env:

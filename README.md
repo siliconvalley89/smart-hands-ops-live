@@ -42,6 +42,10 @@ Outside production, Cloud Functions never send email, push notifications, SMS or
 
 `.github/workflows/pr-checks.yml` runs on every pull request into `main`: lint, unit tests, Firestore and Storage rules tests in the emulators, the production and demo builds, and `npm run check:bundle -- <production|demo>` after each build. The bundle check fails if a build contains the other environment's Firebase identifiers, if the production build contains any demo code, assets or no-index markers, or if the demo build is missing them. The workflow uses no credentials or secrets and never deploys.
 
+### Deploy workflows
+
+`deploy-demo.yml` deploys `main` to the demo project on every merge; `deploy-production.yml` deploys production only when started by hand from `main` and approved by a `production` environment reviewer. Both run the PR checks first and authenticate through Workload Identity Federation (no keys). One-time setup: [docs/ci-deploy-setup.md](docs/ci-deploy-setup.md).
+
 ### Demo end-to-end checks (local)
 
 `npm run test:e2e:demo` runs `tests/e2e/*.e2e.mjs` in the Firebase emulators under the demo project ID (needs `functions/node_modules` and Java). They cover access-code lockout, persona sign-in, seeding and resets, seeded photos and their delete permissions, the simulated sends log, tenant isolation, and that every persona loads without listener errors or the "Unable to load job billing data." banner, including across persona switches and resets. Each script refuses to run unless Firestore, Auth and Storage point at local emulators. They are not part of the credential-free PR check.
