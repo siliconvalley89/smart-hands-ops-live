@@ -49,6 +49,8 @@ The variables are environment variables, not repository variables, so a job only
 
 ## Notes
 
+- The Firebase CLI needs a Secret Manager value for every secret the functions declare, in the project being deployed. Production declares the 10 shared secrets; demo declares those plus `DEMO_ACCESS_CODE`, which is declared inside the `isDemo()` block so production never asks for it. `npm run check:functions` (part of the PR check) fails if either project's declarations change, so a new secret is set in both projects before it reaches a deploy.
+
 - A functions deploy that would delete a function (removed from the source) stops in non-interactive mode; delete it deliberately with `firebase functions:delete`.
 - If a deploy ever adds a function that uses a secret for the first time, the CLI must grant the runtime account access to that secret, which needs Secret Manager Admin. Grant it once by hand (or deploy that change locally) rather than giving CI that role.
 - If a first run fails on a permission, the error names it; add only that role to the account in that project.
