@@ -64,7 +64,7 @@ jobs:
       id-token: write
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -99,7 +99,7 @@ jobs:
           echo "Deploying: $only"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -122,15 +122,24 @@ jobs:
         run: npm run check:bundle -- production
 
       - name: Authenticate to Google Cloud (Workload Identity Federation)
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
+      # One automatic retry for transient failures (e.g. a single function update hitting a rate
+      # limit). Deploys are idempotent and the CLI skips functions whose code is unchanged, so the
+      # retry only redoes what failed and then releases Hosting.
       - name: Deploy
         env:
           ONLY: ${{ steps.targets.outputs.only }}
-        run: firebase deploy -P prod --only "$ONLY" --non-interactive
+        run: |
+          deploy() { firebase deploy -P prod --only "$ONLY" --non-interactive; }
+          if ! deploy; then
+            echo "::warning title=Deploy retried::First deploy attempt failed; retrying once in 60 seconds."
+            sleep 60
+            deploy
+          fi
 
       - name: Smoke test
         run: |
