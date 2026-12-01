@@ -15,6 +15,7 @@
     "test:unit": "vitest run tests/unit",
     "check:bundle": "node scripts/ci/check-bundle.js",
     "test:e2e:demo": "node scripts/demo/run-e2e.mjs",
+    "sync:demo-invoice": "node scripts/demo/sync-invoice-layout.mjs",
     "test:rules": "firebase emulators:exec --only firestore,storage --project demo-smart-hands-ops \"node --test --test-concurrency=1 tests/rules/firestore.rules.test.mjs tests/rules/storage.rules.test.mjs\""
   },
   "dependencies": {

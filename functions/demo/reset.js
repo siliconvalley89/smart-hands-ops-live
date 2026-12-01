@@ -7,6 +7,7 @@ const path = require('path');
 const { FieldValue } = require('firebase-admin/firestore');
 const { PERSONAS, PERSONA_UIDS } = require('./personas');
 const { buildDemoData } = require('./seedData');
+const { renderDemoInvoices } = require('./invoices');
 const { RESET_DOC, assertDemoProject, toMillis, withinReset } = require('./resetWindow');
 
 const STALE_LOCK_MS = 10 * 60 * 1000;
@@ -131,6 +132,17 @@ async function syncAuthUsers(auth) {
   } while (pageToken);
 }
 
+// Renders and uploads the seeded jobs' invoices (in parallel) where the app's getInvoicePdf reads them.
+async function uploadSeedInvoices(bucket, data) {
+  const invoices = await renderDemoInvoices(data.jobs, data.invoiceBilling);
+  await Promise.all(invoices.map(({ path: objectPath, bytes }) => bucket.file(objectPath).save(bytes, {
+    resumable: false,
+    contentType: 'application/pdf',
+    metadata: { cacheControl: 'private, max-age=0' },
+  })));
+  return invoices.length;
+}
+
 async function writeSeed(db, data) {
   const writes = [];
   const add = (ref, docData) => writes.push([ref, docData]);
@@ -165,10 +177,10 @@ async function resetDemoData({ db, auth, bucket, projectId, nowMs = Date.now(), 
   await acquireLock(db, reason);
   try {
     const data = buildDemoData(nowMs);
-    const [, , uploads] = await Promise.all([
+    const [, , [uploads, invoices]] = await Promise.all([
       wipeFirestore(db),
       syncAuthUsers(auth),
-      bucket.deleteFiles({ force: true }).then(() => uploadSeedMedia(bucket, data.jobs)),
+      bucket.deleteFiles({ force: true }).then(() => Promise.all([uploadSeedMedia(bucket, data.jobs), uploadSeedInvoices(bucket, data)])),
     ]);
     const { documents, batches } = await writeSeed(db, data);
     await db.doc(RESET_DOC).set({ inProgress: false, finishedAt: FieldValue.serverTimestamp(), lastResetAt: FieldValue.serverTimestamp(), lastError: null }, { merge: true });
@@ -178,6 +190,7 @@ async function resetDemoData({ db, auth, bucket, projectId, nowMs = Date.now(), 
       users: data.users.length,
       quotes: data.quotes.length,
       uploads,
+      invoices,
       documents,
       batches,
       durationMs: Date.now() - startedMs,

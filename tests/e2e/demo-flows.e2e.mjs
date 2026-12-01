@@ -76,7 +76,7 @@ check('seeded photos, attachments and chat messages', (await groupCount('photos'
 const STORAGE_HOST = process.env.FIREBASE_STORAGE_EMULATOR_HOST;
 const photo06 = (await db.doc('jobs/demo-job-06/photos/before-seed-1').get()).data();
 const bucketName = decodeURIComponent(photo06.url.match(/\/v0\/b\/([^/]+)\/o\//)[1]);
-const listObjects = async () => (await (await fetch(`http://${STORAGE_HOST}/v0/b/${bucketName}/o?prefix=jobs/`, { headers: { Authorization: 'Bearer owner' } })).json()).items || [];
+const listObjects = async (prefix = 'jobs/') => (await (await fetch(`http://${STORAGE_HOST}/v0/b/${bucketName}/o?prefix=${prefix}`, { headers: { Authorization: 'Bearer owner' } })).json()).items || [];
 const objects = await listObjects();
 check('11 media objects uploaded under jobs/{jobId}/', objects.length === 11 && objects.every((o) => /^jobs\/demo-job-\d+\/[\w.-]+$/.test(o.name)), objects.map((o) => o.name.split('/').slice(1).join('/')).slice(0, 4).join(', '));
 const photoRes = await fetch(photo06.url);
@@ -120,6 +120,21 @@ const [ownSample, otherSample, ownExample, otherExample] = await Promise.all([
   readJob(sampleToken, 'demo-job-09'), readJob(sampleToken, 'demo-job-08'), readJob(clientToken, 'demo-job-08'), readJob(clientToken, 'demo-job-09'),
 ]);
 check('each client reads only its own company\'s jobs (security rules)', ownSample === 200 && otherSample === 403 && ownExample === 200 && otherExample === 403, `sample own/other ${ownSample}/${otherSample}, example own/other ${ownExample}/${otherExample}`);
+
+// Seeded invoices: saved PDFs for every signed-off job, downloadable by the job's own client.
+const invoiceObjects = await listObjects('invoices/');
+const invoicedJobs = (await db.collection('jobs').where('invoiceSent', '==', true).get()).docs.filter((d) => d.data().adminSignedOff);
+check('a saved invoice PDF exists for every signed-off, invoiced job', invoiceObjects.length === 11 && invoicedJobs.length === 11 && invoicedJobs.every((d) => d.data().invoicePdfPath === `invoices/${d.id}.pdf`), `${invoiceObjects.length} PDFs, ${invoicedJobs.length} invoiced jobs`);
+const pdfText = (result) => Buffer.from(result?.base64 || '', 'base64').toString('latin1');
+const ownInvoice = await call('getInvoicePdf', { jobId: 'demo-job-08' }, clientToken);
+check('Example Compute client downloads its seeded invoice (watermarked, fictional bank details)', pdfText(ownInvoice.result).startsWith('%PDF-') && pdfText(ownInvoice.result).includes('DEMO \x97 NOT A REAL INVOICE') && pdfText(ownInvoice.result).includes('(000000000)'), ownInvoice.error?.message || `${pdfText(ownInvoice.result).length} bytes`);
+const sampleOwnInvoice = await call('getInvoicePdf', { jobId: 'demo-job-09' }, sampleToken);
+const sampleOtherInvoice = await call('getInvoicePdf', { jobId: 'demo-job-08' }, sampleToken);
+check('Sample Ridge client downloads its own invoice but not Example Compute\'s', pdfText(sampleOwnInvoice.result).startsWith('%PDF-') && sampleOtherInvoice.error?.status === 'PERMISSION_DENIED', sampleOtherInvoice.error?.message);
+
+// Field jobs start with "Allow check-in from anywhere" so check-in/out works away from the fictional sites.
+const fieldJobs = (await db.collection('jobs').where('status', 'in', ['Assigned', 'Dispatched', 'En Route', 'On Site']).get()).docs;
+check('every seeded field job allows check-in from anywhere', fieldJobs.length >= 8 && fieldJobs.every((d) => d.data().geofenceOverride === true), `${fieldJobs.length} field jobs`);
 
 // 3b. Seeded photo deletion under the production rules: the client who owns the job cannot
 // delete it, the assigned Technician can (both the Storage object and the Firestore doc).
@@ -176,7 +191,8 @@ check('non-admins cannot reset', clientReset.error?.status === 'PERMISSION_DENIE
 // 6. Admin reset restores the canonical data
 const auditBefore = await count('auditLog');
 const reset = await call('resetDemoData', {}, adminToken);
-check('admin reset succeeds well within the 540 s timeout', reset.result?.jobs === 26 && reset.result?.uploads === 11 && reset.result?.durationMs < 60000, JSON.stringify(reset.result || reset.error));
+check('admin reset succeeds well within the 540 s timeout', reset.result?.jobs === 26 && reset.result?.uploads === 11 && reset.result?.invoices === 11 && reset.result?.durationMs < 60000, JSON.stringify(reset.result || reset.error));
+check('reset restored the 11 saved invoices', (await listObjects('invoices/')).length === 11);
 check('reset cleared the simulated sends log', (await count('demoOutbox')) === 0);
 check('reset restored the deleted photo and media',(await db.doc('jobs/demo-job-06/photos/before-seed-1').get()).exists && (await listObjects()).length === 11);
 check('demo-created job removed', !(await db.doc('jobs/extra-job').get()).exists);
