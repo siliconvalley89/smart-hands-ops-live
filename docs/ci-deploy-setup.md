@@ -12,13 +12,14 @@ Both deploy jobs run the full PR checks first, rebuild the bundle, run the bundl
 
 ## 1. Google Cloud (Cloud Shell, as Owner of both projects)
 
-Copy `scripts/ci/setup-github-deploy.sh` into Cloud Shell and run `bash setup-github-deploy.sh`. Per project, and only inside that project, it creates:
+Copy `scripts/ci/setup-github-deploy.sh` into Cloud Shell and run `bash setup-github-deploy.sh`. Per project it first enables the APIs the setup and the deploys need: IAM, IAM Service Account Credentials, Security Token Service, Cloud Resource Manager, and **Cloud Billing** (`firebase deploy` reads the project's billing info before deploying functions, and the deploy account cannot enable APIs itself). Then, only inside that project, it creates:
 
 - Workload Identity pool `github` with OIDC provider `smart-hands-ops-live`, accepting only tokens where `repository == siliconvalley89/smart-hands-ops-live`, `environment` is that project's GitHub environment, and `ref == refs/heads/main`;
 - service account `github-deploy-demo@sv-smart-aide-demo…` or `github-deploy-prod@smart-hands-live…` with project-level deploy roles in its own project only;
-- `roles/iam.workloadIdentityUser` on that account for `repo:siliconvalley89/smart-hands-ops-live:environment:<env>` only, and `roles/iam.serviceAccountUser` on the functions runtime account only.
+- `roles/iam.workloadIdentityUser` on that account for `repo:siliconvalley89/smart-hands-ops-live:environment:<env>` only;
+- `roles/iam.serviceAccountUser` on the functions runtime account and on the App Engine default account (`<project>@appspot.gserviceaccount.com`, if it exists) only. `firebase deploy` checks actAs on the App Engine account before any functions deploy, even for 2nd gen functions.
 
-Roles granted (each in its own project): Firebase Hosting Admin, Cloud Functions Admin, Cloud Run Admin, Cloud Scheduler Admin, Firebase Rules Admin, Secret Manager Viewer (cannot read secret values), Artifact Registry Reader, Firebase Viewer, Service Usage Consumer; demo also gets Cloud Datastore Index Admin and Cloud Storage for Firebase Viewer. The script ends by listing which deploy accounts appear in each project's IAM policy: each project must show only its own.
+Roles granted (each in its own project): Firebase Hosting Admin, Cloud Functions Admin, Cloud Run Admin, Cloud Scheduler Admin, Firebase Rules Admin, Cloud Datastore Index Admin (the CLI checks index permissions for any `firestore` target, including `firestore:rules` alone), Secret Manager Viewer (cannot read secret values), Artifact Registry Reader, Firebase Viewer, Service Usage Consumer; demo also gets Cloud Storage for Firebase Viewer. The script ends by listing which deploy accounts appear in each project's IAM policy: each project must show only its own.
 
 Also once, for production (asks to confirm):
 
