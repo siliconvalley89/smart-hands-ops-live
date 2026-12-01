@@ -18,8 +18,12 @@ const { REVERT_FIELDS, getTargetWindowMs, hasTechConflict, needsConflictCheck, t
 const { FIELD_ROLES, parseStaffAccount } = require('./accounts');
 const { FREQUENCIES, advanceOccurrence, dueOccurrences } = require('./contracts');
 const { messagePushTarget, clientMessageRecipient, messagePushText } = require('./messages');
-const { isLive } = require('./environment');
+const { isLive, isDemo, currentProjectId } = require('./environment');
 const { createOutbound, emailSummary } = require('./outbound');
+const { PERSONAS, PERSONA_UIDS, publicPersonaList } = require('./demo/personas');
+const { parseDemoSignInRequest, codesMatch, lockoutStatus, stateAfterFailure, clientIpKey } = require('./demo/access');
+const { resetDemoData } = require('./demo/reset');
+const { RESET_DOC, writtenDuringReset } = require('./demo/resetWindow');
 
 const WEBSITE_INTAKE_LIMIT = 10;
 const WEBSITE_INTAKE_GLOBAL_LIMIT = 50;
@@ -96,6 +100,15 @@ async function recordDemoOutbox({ channel, summary, recipientUids, recipientEmai
 }
 
 const outbound = createOutbound({ isLive: () => isLive(), recordSimulation: recordDemoOutbox });
+
+// Demo project only: Firestore triggers skip their side effects (auto-assignment, notifications,
+// stock sync, media counts, audit entries) for writes and deletes made while a demo reset runs,
+// so the seeded dataset lands exactly as defined. Always false outside the demo project.
+async function skipDuringDemoReset(event) {
+  if (!isDemo()) return false;
+  const lock = (await getFirestore().doc(RESET_DOC).get()).data();
+  return writtenDuringReset(lock, event);
+}
 
 // Public access: every onRequest function sets invoker: 'public' explicitly, because the Firebase
 // CLI re-applies Cloud Run public access on update only when the invoker is explicit. onCall
@@ -244,6 +257,7 @@ async function sendClientStatusEmail(serviceId, templateId, publicKey, privateKe
 
 // Fires when a new job document is created (auto-dispatch or admin creation)
 exports.notifyTechOnJobCreated = onDocumentCreated('jobs/{jobId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   await sendDispatchNotification(event.params.jobId, event.data.data());
   return null;
 });
@@ -372,6 +386,7 @@ async function refreshJobMediaCounts(jobId) {
 
 // Admins hear about requests from clients, assistants, and the website; admin-created jobs are excluded
 exports.notifyAdminsOnNewRequest = onDocumentCreated('jobs/{jobId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   const job = event.data.data();
   if (job.createdByRole === 'admin') return null;
   await notifyAdmins(event.params.jobId, {
@@ -414,16 +429,19 @@ async function jobAlertContext(jobId) {
 }
 
 exports.refreshPhotoCountsOnPhotoWrite = onDocumentWritten('jobs/{jobId}/photos/{photoId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   await refreshJobMediaCounts(event.params.jobId);
   return null;
 });
 
 exports.refreshPhotoCountsOnFileWrite = onDocumentWritten('jobs/{jobId}/files/{fileId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   await refreshJobMediaCounts(event.params.jobId);
   return null;
 });
 
 exports.syncPartStockOnConsumableWrite = onDocumentWritten('jobs/{jobId}/consumables/{itemId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   const adjustments = partStockAdjustments(event.data?.before?.data(), event.data?.after?.data());
   const partIds = Object.keys(adjustments);
   if (!partIds.length) return null;
@@ -553,6 +571,7 @@ async function syncTechAvailability(email) {
 
 // Fires on job creation — recomputes the assigned technician's availability
 exports.manageTechStatusOnJobCreated = onDocumentCreated('jobs/{jobId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   const job = event.data.data();
   await syncTechAvailability(job.assignedTechEmail);
   return null;
@@ -570,6 +589,7 @@ function distanceMiles(lat1, lon1, lat2, lon2) {
 }
 
 exports.assignTechOnJobCreate = onDocumentCreated('jobs/{jobId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   const job = event.data.data();
   if (!APP_CREATOR_ROLES.includes(job.createdByRole)) return null;
   if (job.status !== 'Pending' || job.assignedTechEmail) return null;
@@ -899,6 +919,7 @@ exports.deleteStaffAccount = onCall(async (request) => {
   const uid = request.data?.uid;
   if (!uid || typeof uid !== 'string') throw new HttpsError('invalid-argument', 'Missing user.');
   if (uid === request.auth.uid) throw new HttpsError('failed-precondition', 'You cannot delete your own account.');
+  if (isDemo() && PERSONA_UIDS.includes(uid)) throw new HttpsError('failed-precondition', 'Demo sign-in accounts cannot be deleted.');
   await getAuth().deleteUser(uid).catch((err) => {
     if (err.code !== 'auth/user-not-found') throw err;
   });
@@ -1391,6 +1412,7 @@ function auditDetails(data) {
 }
 
 exports.auditJobWrites = onDocumentWritten('jobs/{jobId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   const before = event.data.before.exists ? event.data.before.data() : null;
   const after = event.data.after.exists ? event.data.after.data() : null;
   const base = { entityType: 'job', jobId: event.params.jobId, createdAt: FieldValue.serverTimestamp() };
@@ -1426,6 +1448,7 @@ exports.auditJobWrites = onDocumentWritten('jobs/{jobId}', async (event) => {
 });
 
 exports.auditPaymentWrites = onDocumentWritten('jobs/{jobId}/payments/{paymentId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   const before = event.data.before.exists ? event.data.before.data() : null;
   const after = event.data.after.exists ? event.data.after.data() : null;
   if (!after) return null;
@@ -1614,3 +1637,77 @@ exports.createJobFromWebsite = onRequest({ invoker: 'public', cors: ['https://ww
     return res.status(500).json({ error: 'Failed to create job' });
   }
 });
+// ── Demo project only: gated persona sign-in and data reset ─────────────────────
+// Exported only when deploying to the demo project (the Firebase CLI passes GCLOUD_PROJECT to
+// function discovery), and every handler re-checks isDemo() at runtime. Production never has them.
+const demoAccessCode = defineSecret('DEMO_ACCESS_CODE');
+
+const runDemoReset = (reason) => resetDemoData({
+  db: getFirestore(),
+  auth: getAuth(),
+  bucket: getStorage().bucket(),
+  projectId: currentProjectId(),
+  reason,
+});
+
+// The first successful access code on a fresh demo project seeds it.
+async function ensureDemoSeeded() {
+  const lock = (await getFirestore().doc(RESET_DOC).get()).data();
+  if (lock?.lastResetAt) return;
+  try {
+    await runDemoReset('bootstrap');
+  } catch (err) {
+    if (/already running/.test(err.message)) throw new HttpsError('unavailable', 'Demo data is being prepared. Try again in a minute.');
+    throw err;
+  }
+}
+
+if (isDemo()) {
+  // Shared access code -> persona list (no persona) or a custom sign-in token (persona key).
+  exports.demoSignIn = onCall({ secrets: [demoAccessCode], timeoutSeconds: 300, maxInstances: 5 }, async (request) => {
+    if (!isDemo()) throw new HttpsError('not-found', 'Not found.');
+    const parsed = parseDemoSignInRequest(request.data);
+    if (parsed.error) throw new HttpsError('invalid-argument', parsed.error);
+
+    const db = getFirestore();
+    const limitRef = db.collection('demoAccessLimits').doc(clientIpKey(websiteClientIp(request.rawRequest)));
+    const status = lockoutStatus((await limitRef.get()).data(), Date.now());
+    if (status.blocked) {
+      throw new HttpsError('resource-exhausted', `Too many incorrect codes. Try again in ${Math.ceil(status.retryAfterMs / 60000)} minutes.`);
+    }
+    if (!codesMatch(parsed.accessCode, demoAccessCode.value())) {
+      await db.runTransaction(async (tx) => {
+        tx.set(limitRef, stateAfterFailure((await tx.get(limitRef)).data(), Date.now()));
+      });
+      throw new HttpsError('permission-denied', 'Incorrect demo access code.');
+    }
+    await limitRef.delete().catch(() => {});
+    await ensureDemoSeeded();
+
+    if (!parsed.persona) return { personas: publicPersonaList() };
+    const persona = PERSONAS[parsed.persona];
+    return { token: await getAuth().createCustomToken(persona.uid) };
+  });
+
+  // Admin-only "Reset demo data" button.
+  exports.resetDemoData = onCall({ timeoutSeconds: 540 }, async (request) => {
+    if (!isDemo()) throw new HttpsError('not-found', 'Not found.');
+    if (request.auth?.token?.role !== 'admin') throw new HttpsError('permission-denied', 'Only admins can reset demo data.');
+    try {
+      const counts = await runDemoReset('manual');
+      return { ...counts, resetAt: new Date().toISOString() };
+    } catch (err) {
+      if (/already running/.test(err.message)) throw new HttpsError('failed-precondition', err.message);
+      console.error('Demo reset failed:', err.message);
+      throw new HttpsError('internal', 'Demo reset failed. Try again.');
+    }
+  });
+
+  exports.nightlyDemoReset = onSchedule(
+    { schedule: '0 2 * * *', timeZone: 'America/Los_Angeles', timeoutSeconds: 540 },
+    async () => {
+      if (!isDemo()) return;
+      await runDemoReset('nightly');
+    },
+  );
+}

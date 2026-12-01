@@ -17,9 +17,11 @@ const ON_CALL = [
   'createPaymentCheckout',
   'createStaffAccount',
   'deleteStaffAccount',
+  'demoSignIn', // demo project only: shared access code + per-IP lockout
   'getInvoicePdf',
   'lookupAssetHistory',
   'resendInvoiceEmail',
+  'resetDemoData', // demo project only: admin role
 ];
 
 describe('HTTP and callable function invokers', () => {

@@ -37,3 +37,19 @@ The build fails if the mode, `VITE_APP_ENV` and project ID don't match (`config/
 - Demo: `npm run build:demo && firebase deploy -P demo --only functions,firestore,storage,hosting:demo`
 
 Outside production, Cloud Functions never send email, push notifications, SMS or payments (`functions/outbound.js`); they record a simulated send in `demoOutbox` instead.
+
+## Demo environment
+
+The demo build shows a persistent **DEMO ENVIRONMENT** banner and replaces the password login with a shared access code and one-click personas (Admin, Admin Assistant, Technician, Senior Consultant, Client). These functions exist only in the demo project:
+
+- `demoSignIn`: checks the shared code (constant-time, 5 wrong codes lock an IP for 15 minutes), returns the persona list or a sign-in token for a fixed persona. The request can never name a UID, email or role.
+- `resetDemoData`: admin-only **Reset demo data** button in the banner.
+- `nightlyDemoReset`: resets every day at 02:00 Pacific.
+
+A reset wipes the demo data and re-seeds the fictional dataset in `functions/demo/seedData.js` with dates relative to now. Firestore triggers skip auto-assignment, notifications, stock sync and audit entries for the reset's own writes. The first correct access code on an empty demo project seeds it.
+
+One-time demo project setup:
+
+1. Set the shared code (never commit it): `firebase functions:secrets:set DEMO_ACCESS_CODE --project sv-smart-aide-demo`
+2. Let functions mint sign-in tokens: in Google Cloud IAM, grant the default compute service account (`<project-number>-compute@developer.gserviceaccount.com`) the **Service Account Token Creator** role on itself, and enable the IAM Service Account Credentials API.
+3. In Firebase Authentication, disable the Email/Password provider: demo sign-in uses custom tokens only.
