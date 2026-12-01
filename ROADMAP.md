@@ -2,9 +2,9 @@
 
 _Last updated: 2026-12-01_
 
-**Status:** Milestone A and Milestone B items B1–B4 are complete and live on `https://demo.smarth.tech` (auto-deployed from `main`). Open:
+**Status: complete.** Milestone A and Milestone B (B1–B5) are done. The demo runs on `https://demo.smarth.tech`, auto-deployed from `main`; production deploys stay manual behind reviewer approval.
 
-- [ ] **B5: QA dry run.** Walk every persona through the demo script and fix rough edges.
+- [x] **B5: QA dry run** (2026-12-01). All six personas walked through on `demo.smarth.tech` after a reset: tenant isolation between the two clients, the checkout photo gate, check-in from anywhere, seeded client invoice downloads, simulated payments, quote acceptance, the Simulated sends log and the final reset, with no console errors and no billing-banner regressions. Rough edges found while preparing it (geofence override and seeded invoice PDFs) were fixed first.
 
 ---
 
@@ -267,7 +267,7 @@ Order matters: **A2 must land before A3's first deploy.** Today's functions woul
 | B2 | ✅ **Phase 3 (full)** — complete dataset: all personas, 25–30 jobs, quotes, contracts, reschedules, reviews, parts/stock events, asset history | 2 days |
 | B3 | ✅ **Phase 4/5 (full)** — remaining personas (Admin Assistant, Senior Consultant, 2nd client), PDF watermark, simulated-notifications panel, `[DEMO]` title/favicon/PWA manifest, demo `createStaffAccount` handling | 1–1.5 days |
 | B4 | ✅ **Phase 7** — CI, demo auto-deploy, protected prod deploy, WIF, bundle assertions, smoke test | 1–1.5 days |
-| B5 | ⬜ Open: QA dry run: record a full demo script per role and fix rough edges | 1 day |
+| B5 | ✅ QA dry run: record a full demo script per role and fix rough edges | 1 day |
 | | **Milestone B total** | **≈ 6–8 days** |
 
 **Overall: ≈ 10–13 developer days (~2.5 weeks).**
