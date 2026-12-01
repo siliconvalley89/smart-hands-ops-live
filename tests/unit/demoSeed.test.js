@@ -259,8 +259,17 @@ describe('demo reset guards', () => {
     expect(writtenDuringReset(lock, { data: snap(2500), time: new Date(1500).toISOString() })).toBe(false);
     // onDocumentWritten: event.data is a Change.
     expect(writtenDuringReset(lock, { data: { before: gone, after: snap(1200) } })).toBe(true);
-    // Deletes fall back to the event time, with a grace window after the reset.
-    expect(writtenDuringReset(lock, { data: { before: snap(500), after: gone }, time: new Date(2000 + DELETE_GRACE_MS).toISOString() })).toBe(true);
-    expect(writtenDuringReset(lock, { data: { before: snap(500), after: gone }, time: new Date(2001 + DELETE_GRACE_MS).toISOString() })).toBe(false);
+    // Deletes fall back to the event time, with a grace window after the reset...
+    const later = 10_000_000;
+    expect(writtenDuringReset(lock, { data: { before: snap(500), after: gone }, time: new Date(2000 + DELETE_GRACE_MS).toISOString() }, later)).toBe(true);
+    expect(writtenDuringReset(lock, { data: { before: snap(500), after: gone }, time: new Date(2001 + DELETE_GRACE_MS).toISOString() }, later)).toBe(false);
+    // ...or are skipped when handled during the reset or its grace period, whatever the event time says.
+    const badTime = { data: { before: snap(500), after: gone }, time: new Date(10).toISOString() };
+    expect(writtenDuringReset(lock, badTime, 1500)).toBe(true);
+    expect(writtenDuringReset(lock, badTime, 2000 + DELETE_GRACE_MS)).toBe(true);
+    expect(writtenDuringReset(lock, badTime, 2001 + DELETE_GRACE_MS)).toBe(false);
+    expect(writtenDuringReset({ startedAt: new Date(1000), inProgress: true }, { data: { before: snap(1), after: gone } }, 5000)).toBe(true);
+    // Creates and updates never use the handling time.
+    expect(writtenDuringReset(lock, { data: snap(500) }, 1500)).toBe(false);
   });
 });

@@ -72,7 +72,7 @@ for (const value of identifiers(otherEnv)) {
 }
 
 // 2. Demo-only code, assets and markers.
-const DEMO_STRINGS = ['demoSignIn', 'resetDemoData', 'Demo access code', 'Demo environment', 'NOT A REAL INVOICE', 'SAMPLE BANK DETAILS', 'Smart Aide DEMO'];
+const DEMO_STRINGS = ['demoSignIn', 'resetDemoData', 'Demo access code', 'Demo environment', 'NOT A REAL INVOICE', 'SAMPLE BANK DETAILS', 'Smart Aide DEMO', 'Simulated sends', 'demoOutbox'];
 const DEMO_FILES = ['robots.txt', 'demo.webmanifest', 'demo-favicon.png', 'icons/demo-icon-192.png', 'icons/demo-icon-512.png'];
 const NOINDEX_META = /<meta name="robots" content="noindex, nofollow"/;
 
@@ -93,7 +93,7 @@ if (target === 'production') {
   expect(indexHtml.includes('href="/demo.webmanifest"') && indexHtml.includes('href="/demo-favicon.png"'), 'demo index.html links the demo manifest and favicon');
   expect(exists('demo.webmanifest') && JSON.parse(readFileSync(path.join(dist, 'demo.webmanifest'), 'utf8')).name === 'SV Smart Aide DEMO', 'demo manifest is named "SV Smart Aide DEMO"');
   expect(!exists('firebase-messaging-sw.js'), 'demo build ships no messaging service worker');
-  for (const needle of ['demoSignIn', 'Demo environment', 'NOT A REAL INVOICE']) {
+  for (const needle of ['demoSignIn', 'Demo environment', 'NOT A REAL INVOICE', 'Simulated sends']) {
     expect(contains(needle).length > 0, `demo build contains "${needle}"`);
   }
 }

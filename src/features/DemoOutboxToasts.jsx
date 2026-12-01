@@ -3,20 +3,12 @@ import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/f
 import { FlaskConical, X } from 'lucide-react';
 import { db } from '../firebase';
 
+import { simulatedHeadline as headline } from '../demo/outboxFormat';
+
 // Demo builds only: shows each simulated send (functions/outbound.js) as a toast, so the
 // email, push and payment workflows can still be demonstrated without anything leaving.
-const LABELS = {
-  email: 'Email',
-  push: 'Push notification',
-  payment: 'Payment',
-  external_fetch: 'External request',
-  sms: 'SMS',
-};
 const TOAST_MS = 7000;
 const MAX_TOASTS = 4;
-
-const headline = (channel) =>
-  `Demo Mode: ${LABELS[channel] || 'Message'} simulated — ${channel === 'payment' ? 'no card charged' : 'no message sent'}`;
 
 export default function DemoOutboxToasts({ uid, isAdmin }) {
   const [toasts, setToasts] = useState([]);

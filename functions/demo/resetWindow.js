@@ -44,9 +44,13 @@ function eventWriteTime(event) {
   return { ms: Date.parse(event?.time), deleted: true };
 }
 
-function writtenDuringReset(lock, event) {
+// Writes are judged by their exact commit time. Deletes have no commit time of their own and the
+// event time is not dependable everywhere (the emulator stamps delivery time), so a delete is
+// also skipped when it is handled during a reset or within the grace period after one.
+function writtenDuringReset(lock, event, nowMs = Date.now()) {
   const { ms, deleted } = eventWriteTime(event);
-  return withinReset(lock, ms, { graceMs: deleted ? DELETE_GRACE_MS : 0 });
+  if (!deleted) return withinReset(lock, ms);
+  return withinReset(lock, ms, { graceMs: DELETE_GRACE_MS }) || withinReset(lock, nowMs, { graceMs: DELETE_GRACE_MS });
 }
 
 module.exports = { RESET_DOC, DELETE_GRACE_MS, assertDemoProject, toMillis, withinReset, eventWriteTime, writtenDuringReset };

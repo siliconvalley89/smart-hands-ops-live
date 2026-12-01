@@ -84,17 +84,30 @@ initializeApp();
 // Every email, push, payment and external request goes through `outbound`. Outside the
 // production project nothing is sent; a demoOutbox entry is written instead and the app
 // shows it as a "Demo Mode" toast to the recipients.
+// recipientUids drives who sees the toast (and the demoOutbox read rule); recipients holds the
+// name and address shown in the admin "Simulated sends" log, including addresses that have no
+// app account (for example a client company's NOC mailbox).
 async function recordDemoOutbox({ channel, summary, recipientUids, recipientEmails }) {
   const db = getFirestore();
-  const uids = new Set(recipientUids);
+  const recipients = new Map();
+  const addUser = (userDoc) => {
+    const user = userDoc.data() || {};
+    recipients.set(userDoc.id, { uid: userDoc.id, name: user.displayName || '', email: user.email || '' });
+  };
+  const uidDocs = await Promise.all(recipientUids.map((uid) => db.collection('users').doc(uid).get()));
+  uidDocs.forEach((userDoc) => (userDoc.exists ? addUser(userDoc) : recipients.set(userDoc.id, { uid: userDoc.id, name: '', email: '' })));
   for (const email of recipientEmails) {
+    if ([...recipients.values()].some((recipient) => recipient.email === email)) continue;
     const snap = await db.collection('users').where('email', '==', email).limit(1).get();
-    snap.docs.forEach((userDoc) => uids.add(userDoc.id));
+    if (snap.empty) recipients.set(`email:${email}`, { uid: null, name: '', email });
+    else addUser(snap.docs[0]);
   }
+  const list = [...recipients.values()];
   await db.collection('demoOutbox').add({
     channel,
     summary,
-    recipientUids: [...uids],
+    recipientUids: list.map((recipient) => recipient.uid).filter(Boolean),
+    recipients: list.map(({ name, email }) => ({ name, email })),
     createdAt: FieldValue.serverTimestamp(),
   });
 }
