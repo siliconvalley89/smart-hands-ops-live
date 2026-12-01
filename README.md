@@ -50,7 +50,7 @@ The demo build shows a persistent **DEMO ENVIRONMENT** banner and replaces the p
 - `resetDemoData`: admin-only **Reset demo data** button in the banner.
 - `nightlyDemoReset`: resets every day at 02:00 Pacific.
 
-A reset wipes the demo data and re-seeds the fictional dataset in `functions/demo/seedData.js` with dates relative to now. Firestore triggers skip auto-assignment, notifications, stock sync and audit entries for the reset's own writes. The first correct access code on an empty demo project seeds it.
+A reset wipes the demo data and re-seeds the fictional dataset in `functions/demo/seedData.js` with dates relative to now: 26 jobs across every status, billing and payments, quotes (Draft, Sent, Accepted), maintenance contracts, reschedule requests (Open, Approved, Declined), website reviews, job chat, attachments and before/after photos. The photos and sample PDFs are generated illustrations in `functions/demo/media/` (regenerate with `make-demo-photos.ps1` and `make-demo-files.mjs`); each reset wipes the demo bucket and re-uploads them under `jobs/{jobId}/`, so the production Storage rules apply to them like any upload. Firestore triggers skip auto-assignment, notifications, stock sync and audit entries for the reset's own writes. The first correct access code on an empty demo project seeds it.
 
 One-time demo project setup:
 

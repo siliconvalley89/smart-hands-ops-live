@@ -1,6 +1,9 @@
 // Wipes the demo project and re-seeds the canonical fictional dataset. Seeding always resets
 // first, so running it any number of times yields the same state (idempotent).
 // Only ever runs in the demo project: every entry point calls assertDemoProject first.
+const crypto = require('crypto');
+const fs = require('fs/promises');
+const path = require('path');
 const { FieldValue } = require('firebase-admin/firestore');
 const { PERSONAS, PERSONA_UIDS } = require('./personas');
 const { buildDemoData } = require('./seedData');
@@ -8,6 +11,7 @@ const { RESET_DOC, assertDemoProject, toMillis, withinReset } = require('./reset
 
 const STALE_LOCK_MS = 10 * 60 * 1000;
 const BATCH_LIMIT = 400;
+const MEDIA_DIR = path.join(__dirname, 'media');
 
 // Every collection the demo can write. systemMetadata (reset lock) and demoAccessLimits
 // (access-code lockouts) are deliberately kept across resets.
@@ -17,12 +21,16 @@ const WIPE_COLLECTIONS = Object.freeze([
   'websiteIntakeLimits',
 ]);
 
+// Independent batches, committed in parallel.
 async function commitInBatches(db, writes) {
+  const batches = [];
   for (let i = 0; i < writes.length; i += BATCH_LIMIT) {
     const batch = db.batch();
     for (const [ref, data] of writes.slice(i, i + BATCH_LIMIT)) batch.set(ref, data);
-    await batch.commit();
+    batches.push(batch.commit());
   }
+  await Promise.all(batches);
+  return batches.length;
 }
 
 async function acquireLock(db, reason) {
@@ -38,17 +46,46 @@ async function acquireLock(db, reason) {
 }
 
 async function wipeFirestore(db) {
-  for (const name of WIPE_COLLECTIONS) await db.recursiveDelete(db.collection(name));
   // Keep persona profile docs (deleting them would make syncRoleClaim strip their role claim);
   // they are overwritten below. Delete every other profile and all per-user subcollections.
   const users = await db.collection('users').get();
-  for (const userDoc of users.docs) {
-    if (PERSONA_UIDS.includes(userDoc.id)) {
-      for (const sub of await userDoc.ref.listCollections()) await db.recursiveDelete(sub);
-    } else {
-      await db.recursiveDelete(userDoc.ref);
-    }
-  }
+  const userDeletes = users.docs.map(async (userDoc) => {
+    if (!PERSONA_UIDS.includes(userDoc.id)) return db.recursiveDelete(userDoc.ref);
+    const subcollections = await userDoc.ref.listCollections();
+    return Promise.all(subcollections.map((sub) => db.recursiveDelete(sub)));
+  });
+  await Promise.all([...WIPE_COLLECTIONS.map((name) => db.recursiveDelete(db.collection(name))), ...userDeletes]);
+}
+
+// Public download URL in the same form getDownloadURL() returns (token-based), so seeded media
+// behaves exactly like files uploaded through the app.
+function downloadUrl(bucketName, objectPath, token) {
+  const emulatorHost = process.env.FIREBASE_STORAGE_EMULATOR_HOST;
+  const origin = emulatorHost ? `http://${emulatorHost.replace(/^https?:\/\//, '')}` : 'https://firebasestorage.googleapis.com';
+  return `${origin}/v0/b/${bucketName}/o/${encodeURIComponent(objectPath)}?alt=media&token=${token}`;
+}
+
+// Uploads every seeded photo and attachment in parallel and fills in the doc fields that depend
+// on the upload (url, and size for attachments). Each source file is read once.
+async function uploadSeedMedia(bucket, jobs) {
+  const sources = new Map();
+  const read = (name) => {
+    if (!sources.has(name)) sources.set(name, fs.readFile(path.join(MEDIA_DIR, name)));
+    return sources.get(name);
+  };
+  const items = jobs.flatMap((job) => [...job.photos, ...job.files]);
+  await Promise.all(items.map(async (item) => {
+    const bytes = await read(item.source);
+    const token = crypto.randomUUID();
+    await bucket.file(item.data.path).save(bytes, {
+      resumable: false,
+      contentType: item.contentType,
+      metadata: { cacheControl: 'private, max-age=3600', metadata: { firebaseStorageDownloadTokens: token } },
+    });
+    item.data.url = downloadUrl(bucket.name, item.data.path, token);
+    if (item.contentType === 'application/pdf') item.data.size = bytes.length;
+  }));
+  return items.length;
 }
 
 async function upsertPersonaAccount(auth, persona) {
@@ -94,38 +131,57 @@ async function syncAuthUsers(auth) {
   } while (pageToken);
 }
 
-async function writeSeed(db, nowMs) {
-  const data = buildDemoData(nowMs);
+async function writeSeed(db, data) {
   const writes = [];
-  for (const user of data.users) writes.push([db.collection('users').doc(user.uid), user.data]);
-  for (const tech of data.technicians) writes.push([db.collection('technicians').doc(tech.uid), tech.data]);
-  for (const part of data.parts) writes.push([db.collection('parts').doc(part.id), part.data]);
-  writes.push([db.doc('invoiceBilling/invoice_details'), data.invoiceBilling]);
+  const add = (ref, docData) => writes.push([ref, docData]);
+  for (const user of data.users) add(db.collection('users').doc(user.uid), user.data);
+  for (const tech of data.technicians) add(db.collection('technicians').doc(tech.uid), tech.data);
+  for (const part of data.parts) add(db.collection('parts').doc(part.id), part.data);
+  add(db.doc('invoiceBilling/invoice_details'), data.invoiceBilling);
+  for (const [collection, docs] of [['quotes', data.quotes], ['maintenanceContracts', data.maintenanceContracts], ['rescheduleRequests', data.rescheduleRequests], ['reviews', data.reviews]]) {
+    for (const entry of docs) add(db.collection(collection).doc(entry.id), entry.data);
+  }
   for (const job of data.jobs) {
     const jobRef = db.collection('jobs').doc(job.id);
-    writes.push([jobRef, job.data]);
-    if (job.billing) writes.push([db.collection('jobBilling').doc(job.id), job.billing]);
-    for (const item of job.consumables) writes.push([jobRef.collection('consumables').doc(item.id), item.data]);
-    for (const payment of job.payments) writes.push([jobRef.collection('payments').doc(payment.id), payment.data]);
+    add(jobRef, job.data);
+    if (job.billing) add(db.collection('jobBilling').doc(job.id), job.billing);
+    for (const [sub, docs] of [['consumables', job.consumables], ['payments', job.payments], ['photos', job.photos], ['files', job.files], ['messages', job.messages], ['clientMessages', job.clientMessages]]) {
+      for (const entry of docs) add(jobRef.collection(sub).doc(entry.id), entry.data);
+    }
   }
-  await commitInBatches(db, writes);
-  return { jobs: data.jobs.length, parts: data.parts.length, users: data.users.length };
+  const batches = await commitInBatches(db, writes);
+  return { documents: writes.length, batches };
 }
 
 /**
  * Full demo reset. deps: { db, auth, bucket, projectId, nowMs?, reason?, logger? }
+ * Firestore wipe, Auth sync and Storage wipe+upload run in parallel; the seed writes go last
+ * because photo docs need the upload URLs.
  */
 async function resetDemoData({ db, auth, bucket, projectId, nowMs = Date.now(), reason = 'manual', logger = console }) {
   assertDemoProject(projectId);
+  if (!bucket) throw new Error('Demo reset needs the Storage bucket.');
+  const startedMs = Date.now();
   await acquireLock(db, reason);
   try {
-    await wipeFirestore(db);
-    if (bucket) {
-      await bucket.deleteFiles({ force: true }).catch((err) => logger.error('Demo reset: storage wipe failed:', err.message));
-    }
-    await syncAuthUsers(auth);
-    const counts = await writeSeed(db, nowMs);
+    const data = buildDemoData(nowMs);
+    const [, , uploads] = await Promise.all([
+      wipeFirestore(db),
+      syncAuthUsers(auth),
+      bucket.deleteFiles({ force: true }).then(() => uploadSeedMedia(bucket, data.jobs)),
+    ]);
+    const { documents, batches } = await writeSeed(db, data);
     await db.doc(RESET_DOC).set({ inProgress: false, finishedAt: FieldValue.serverTimestamp(), lastResetAt: FieldValue.serverTimestamp(), lastError: null }, { merge: true });
+    const counts = {
+      jobs: data.jobs.length,
+      parts: data.parts.length,
+      users: data.users.length,
+      quotes: data.quotes.length,
+      uploads,
+      documents,
+      batches,
+      durationMs: Date.now() - startedMs,
+    };
     logger.log(`Demo reset (${reason}) complete`, counts);
     return counts;
   } catch (err) {

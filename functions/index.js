@@ -474,6 +474,7 @@ exports.syncPartStockOnConsumableWrite = onDocumentWritten('jobs/{jobId}/consuma
 });
 
 exports.notifyAdminsOnPhotoAdded = onDocumentCreated('jobs/{jobId}/photos/{photoId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   const jobId = event.params.jobId;
   const { who, site } = await jobAlertContext(jobId);
   await notifyAdmins(jobId, { title: 'Photo uploaded', body: `${who} added a photo at ${site}`, tag: `photos-${jobId}` });
@@ -481,6 +482,7 @@ exports.notifyAdminsOnPhotoAdded = onDocumentCreated('jobs/{jobId}/photos/{photo
 });
 
 exports.notifyAdminsOnFileAdded = onDocumentCreated('jobs/{jobId}/files/{fileId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   const jobId = event.params.jobId;
   const { who, site } = await jobAlertContext(jobId);
   await notifyAdmins(jobId, { title: 'File uploaded', body: `${who} added a file at ${site}`, tag: `files-${jobId}` });
@@ -490,6 +492,7 @@ exports.notifyAdminsOnFileAdded = onDocumentCreated('jobs/{jobId}/files/{fileId}
 exports.notifyOnClientMessageCreated = onDocumentCreated(
   { document: 'jobs/{jobId}/clientMessages/{messageId}' },
   async (event) => {
+    if (await skipDuringDemoReset(event)) return null;
     const jobId = event.params.jobId;
     const message = event.data.data();
     const db = getFirestore();
@@ -512,6 +515,7 @@ exports.notifyOnClientMessageCreated = onDocumentCreated(
 );
 
 exports.notifyOnJobMessageCreated = onDocumentCreated('jobs/{jobId}/messages/{messageId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   const jobId = event.params.jobId;
   const message = event.data.data();
   const db = getFirestore();
@@ -1141,6 +1145,7 @@ exports.acceptQuote = onCall(async (request) => {
 
 // Staff hear when a client asks for a new time
 exports.notifyAdminsOnRescheduleRequest = onDocumentCreated('rescheduleRequests/{requestId}', async (event) => {
+  if (await skipDuringDemoReset(event)) return null;
   const request = event.data.data();
   await notifyAdmins(request.jobId, {
     title: 'Client asked to reschedule',

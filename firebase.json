@@ -192,7 +192,9 @@
       "ignore": [
         "node_modules",
         ".git",
-        "firebase-debug.log"
+        "firebase-debug.log",
+        "demo/media/*.ps1",
+        "demo/media/*.mjs"
       ]
     }
   ],
