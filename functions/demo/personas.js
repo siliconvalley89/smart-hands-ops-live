@@ -1,0 +1,58 @@
+// Fixed demo sign-in personas. The demoSignIn callable only ever mints tokens for these
+// UIDs; a request names a persona key and can never name a UID, email or role.
+// All data is fictional; emails use the reserved .example domain (RFC 2606).
+const PERSONAS = Object.freeze({
+  admin: Object.freeze({
+    uid: 'demo-admin',
+    email: 'admin@sv-demo.example',
+    displayName: 'Avery Admin (Demo)',
+    role: 'admin',
+    label: 'Admin',
+    description: 'Dispatch, invoicing, rates, inventory and the audit log.',
+  }),
+  adminAssistant: Object.freeze({
+    uid: 'demo-admin-assistant',
+    email: 'assistant@sv-demo.example',
+    displayName: 'Jordan Assistant (Demo)',
+    role: 'adminAssistant',
+    label: 'Admin Assistant',
+    description: 'Scheduling board, open jobs and reschedule requests.',
+  }),
+  tech: Object.freeze({
+    uid: 'demo-tech',
+    email: 'tech@sv-demo.example',
+    displayName: 'Riley Tech (Demo)',
+    role: 'tech',
+    label: 'Technician',
+    description: 'Assigned work orders, GPS check-in/out, photos and parts.',
+  }),
+  seniorConsultant: Object.freeze({
+    uid: 'demo-senior-consultant',
+    email: 'consultant@sv-demo.example',
+    displayName: 'Morgan Consultant (Demo)',
+    role: 'seniorConsultant',
+    label: 'Senior Consultant',
+    description: 'Field work orders with senior-level scope.',
+  }),
+  client: Object.freeze({
+    uid: 'demo-client',
+    email: 'client@sv-demo.example',
+    displayName: 'Casey Client (Demo)',
+    role: 'client',
+    label: 'Client',
+    description: 'Client portal for Example Compute Co. (Demo): jobs, approvals, invoices.',
+  }),
+});
+
+const PERSONA_KEYS = Object.freeze(Object.keys(PERSONAS));
+const PERSONA_UIDS = Object.freeze(PERSONA_KEYS.map((key) => PERSONAS[key].uid));
+
+// What the sign-in screen is allowed to see: no UIDs or emails.
+const publicPersonaList = () => PERSONA_KEYS.map((key) => ({
+  key,
+  label: PERSONAS[key].label,
+  displayName: PERSONAS[key].displayName,
+  description: PERSONAS[key].description,
+}));
+
+module.exports = { PERSONAS, PERSONA_KEYS, PERSONA_UIDS, publicPersonaList };

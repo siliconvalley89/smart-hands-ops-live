@@ -70,6 +70,10 @@ const PartsInventory = lazy(() => import('./features/PartsInventory'));
 const DemoOutboxToasts = import.meta.env.VITE_APP_ENV === 'demo'
   ? lazy(() => import('./features/DemoOutboxToasts'))
   : null;
+// Demo builds sign in with a shared access code and one-click personas instead of passwords.
+const DemoAccessGate = import.meta.env.VITE_APP_ENV === 'demo'
+  ? lazy(() => import('./demo/DemoAccessGate'))
+  : null;
 const DispatchMap = lazy(() => import('./features/DispatchMap'));
 const MaintenanceContracts = lazy(() => import('./features/MaintenanceContracts'));
 const LazyFallback = <p className="text-sm text-slate-400">Loading…</p>;
@@ -1072,6 +1076,14 @@ function App() {
     );
   }
 
+  if (!firebaseUser && DemoAccessGate) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center">Loading…</div>}>
+        <DemoAccessGate />
+      </Suspense>
+    );
+  }
+
   if (!firebaseUser) {
     return (
       <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
@@ -1215,7 +1227,7 @@ function App() {
           </div>
         </div>
       )}
-      <nav className="bg-slate-800 border-b border-slate-700 p-4 sticky top-0 z-50">
+      <nav className="bg-slate-800 border-b border-slate-700 p-4 sticky z-50" style={{ top: 'var(--demo-banner-h, 0px)' }}>
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div className="flex items-center gap-3">
             <img src={logoPath} alt={APP_DISPLAY_NAME} className="h-10 w-auto rounded-lg" />
