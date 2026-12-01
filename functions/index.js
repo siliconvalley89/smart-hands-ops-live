@@ -22,7 +22,7 @@ const { isLive, isDemo, currentProjectId, appUrl } = require('./environment');
 const { createOutbound, emailSummary } = require('./outbound');
 const { PERSONAS, PERSONA_UIDS, publicPersonaList } = require('./demo/personas');
 const { parseDemoSignInRequest, codesMatch, lockoutStatus, stateAfterFailure, clientIpKey } = require('./demo/access');
-const { resetDemoData } = require('./demo/reset');
+const { resetDemoData, ensurePersonaReady } = require('./demo/reset');
 const { RESET_DOC, writtenDuringReset } = require('./demo/resetWindow');
 
 const WEBSITE_INTAKE_LIMIT = 10;
@@ -1686,6 +1686,8 @@ if (isDemo()) {
 
     if (!parsed.persona) return { personas: publicPersonaList() };
     const persona = PERSONAS[parsed.persona];
+    // Covers personas added after the last reset (the next reset recreates them anyway).
+    await ensurePersonaReady({ db, auth: getAuth(), persona });
     // demoPersona lets the banner tell personas that share a role (two clients) apart.
     return { token: await getAuth().createCustomToken(persona.uid, { demoPersona: parsed.persona }) };
   });

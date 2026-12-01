@@ -51,17 +51,39 @@ async function wipeFirestore(db) {
   }
 }
 
-async function syncAuthUsers(auth) {
-  for (const persona of Object.values(PERSONAS)) {
-    const profile = { email: persona.email, emailVerified: true, displayName: persona.displayName, disabled: false };
-    await auth.getUser(persona.uid)
-      .then(() => auth.updateUser(persona.uid, profile))
-      .catch(async (err) => {
-        if (err.code !== 'auth/user-not-found') throw err;
-        await auth.createUser({ uid: persona.uid, ...profile });
-      });
-    await auth.setCustomUserClaims(persona.uid, { role: persona.role });
+async function upsertPersonaAccount(auth, persona) {
+  const profile = { email: persona.email, emailVerified: true, displayName: persona.displayName, disabled: false };
+  await auth.getUser(persona.uid)
+    .then(() => auth.updateUser(persona.uid, profile))
+    .catch(async (err) => {
+      if (err.code !== 'auth/user-not-found') throw err;
+      await auth.createUser({ uid: persona.uid, ...profile });
+    });
+  await auth.setCustomUserClaims(persona.uid, { role: persona.role });
+}
+
+/**
+ * Makes sure one persona can sign in even if it was added after the last reset: creates the
+ * Auth account (verified email, role claim) and profile doc only when they are missing.
+ */
+async function ensurePersonaReady({ db, auth, persona }) {
+  const account = await auth.getUser(persona.uid).catch((err) => {
+    if (err.code === 'auth/user-not-found') return null;
+    throw err;
+  });
+  if (!account || account.customClaims?.role !== persona.role || account.email !== persona.email || !account.emailVerified) {
+    await upsertPersonaAccount(auth, persona);
   }
+  const profileRef = db.collection('users').doc(persona.uid);
+  if (!(await profileRef.get()).exists) {
+    await profileRef.set({
+      uid: persona.uid, email: persona.email, displayName: persona.displayName, role: persona.role, mustChangePassword: false, demoPersona: true,
+    });
+  }
+}
+
+async function syncAuthUsers(auth) {
+  for (const persona of Object.values(PERSONAS)) await upsertPersonaAccount(auth, persona);
   // Remove every account created during demos (e.g. through Add user).
   let pageToken;
   do {
@@ -112,4 +134,4 @@ async function resetDemoData({ db, auth, bucket, projectId, nowMs = Date.now(), 
   }
 }
 
-module.exports = { RESET_DOC, WIPE_COLLECTIONS, assertDemoProject, withinReset, resetDemoData };
+module.exports = { RESET_DOC, WIPE_COLLECTIONS, assertDemoProject, withinReset, resetDemoData, ensurePersonaReady };
