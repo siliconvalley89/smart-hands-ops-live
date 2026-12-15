@@ -17,6 +17,8 @@ import RescheduleRequestForm from './RescheduleRequestForm';
 import JobMessages from './JobMessages';
 import useMessageReads from '../hooks/useMessageReads';
 import { canUseClientThread, canUseJobThread, hasUnreadClientMessages, hasUnreadMessages } from '../lib/messages';
+import ClientSignoff from './ClientSignoff';
+import { clientCanApprove } from '../lib/clientAccess';
 
 export default function ActiveJobs({
   profile,
@@ -145,7 +147,7 @@ export default function ActiveJobs({
             const canRequestSignoff = isFieldRole(profile.role) && ['Assigned', 'Dispatched', 'En Route', 'On Site'].includes(job.status) && beforeReady && afterReady && Boolean(job.checkInAt);
             const sla = profile.role !== 'client' ? getResponseSla(job, now) : null;
             const onBreak = isOnBreak(job);
-            const canClientSignoff = profile.role === 'client' && job.status === 'Ready for Signoff' && !job.clientSignedOff;
+            const canClientSignoff = clientCanApprove(profile) && job.status === 'Ready for Signoff' && !job.clientSignedOff;
 
             const isExpanded = expandedJobIds.includes(job.id);
             const toggleExpanded = () => setExpandedJobIds((prev) => (prev.includes(job.id) ? prev.filter((id) => id !== job.id) : [...prev, job.id]));
@@ -505,13 +507,14 @@ export default function ActiveJobs({
                 </div>
 
                 {profile.role === 'client' && ['Pending', 'Assigned', 'Dispatched'].includes(job.status) && (
-                  <RescheduleRequestForm job={job} />
+                  <RescheduleRequestForm job={job} profile={profile} />
                 )}
 
                 <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="space-y-2 text-slate-400 text-sm">
                     {job.clientPhone && <div>Phone: {job.clientPhone}</div>}
                     {job.clientEmail && <div>Email: {job.clientEmail}</div>}
+                    {job.companyName && <div>Company: {job.companyName}</div>}
                     {job.checkInAt && <div>Check-in: {formatDate(job.checkInAt)}</div>}
                     {job.checkInLat && job.checkInLng && (
                       <div className="mt-2">
@@ -549,7 +552,7 @@ export default function ActiveJobs({
                       );
                     })}
                     {job.checkOutAt && <div>Check-out: {formatDate(job.checkOutAt)} ({Number(job.checkOutLat || 0).toFixed(5)}, {Number(job.checkOutLng || 0).toFixed(5)})</div>}
-                    {job.clientSignedOff && <div className="text-emerald-300">Client signed off</div>}
+                    {job.clientSignedOff && <ClientSignoff job={job} />}
                     {job.adminSignedOff && <div className="text-teal-300">Admin signed off{job.adminSignedOffAt ? ` · ${formatDate(job.adminSignedOffAt)}` : ''}</div>}
                   </div>
                   <div className="flex flex-wrap gap-3">
@@ -624,7 +627,10 @@ export default function ActiveJobs({
                     {isFieldRole(profile.role) && canRequestSignoff && onBreak && (
                       <span className="self-center text-xs text-amber-300">Clock back in from break to request sign-off.</span>
                     )}
-                    {profile.role === 'client' && canClientSignoff && (
+                    {profile.role === 'client' && job.status === 'Ready for Signoff' && !job.clientSignedOff && !canClientSignoff && (
+                      <span className="self-center text-xs text-amber-300">A manager at your company needs to sign off this work.</span>
+                    )}
+                    {canClientSignoff && (
                       <button onClick={() => handleClientSignoff(job)} className="rounded-2xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500 transition flex items-center gap-2">
                         <CheckCircle size={16} /> Sign off work
                       </button>

@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const fs = require('fs/promises');
 const path = require('path');
 const { FieldValue } = require('firebase-admin/firestore');
-const { PERSONAS, PERSONA_UIDS } = require('./personas');
+const { PERSONAS, PERSONA_UIDS, personaProfile } = require('./personas');
 const { buildDemoData } = require('./seedData');
 const { renderDemoInvoices } = require('./invoices');
 const { RESET_DOC, assertDemoProject, toMillis, withinReset } = require('./resetWindow');
@@ -19,7 +19,7 @@ const MEDIA_DIR = path.join(__dirname, 'media');
 const WIPE_COLLECTIONS = Object.freeze([
   'jobs', 'jobBilling', 'invoiceBilling', 'parts', 'stockEvents', 'quotes', 'maintenanceContracts',
   'rescheduleRequests', 'reviews', 'smsConsents', 'auditLog', 'demoOutbox', 'badges', 'technicians',
-  'websiteIntakeLimits',
+  'websiteIntakeLimits', 'companies',
 ]);
 
 // Independent batches, committed in parallel.
@@ -114,9 +114,7 @@ async function ensurePersonaReady({ db, auth, persona }) {
   }
   const profileRef = db.collection('users').doc(persona.uid);
   if (!(await profileRef.get()).exists) {
-    await profileRef.set({
-      uid: persona.uid, email: persona.email, displayName: persona.displayName, role: persona.role, mustChangePassword: false, demoPersona: true,
-    });
+    await profileRef.set(personaProfile(persona));
   }
 }
 
@@ -150,7 +148,7 @@ async function writeSeed(db, data) {
   for (const tech of data.technicians) add(db.collection('technicians').doc(tech.uid), tech.data);
   for (const part of data.parts) add(db.collection('parts').doc(part.id), part.data);
   add(db.doc('invoiceBilling/invoice_details'), data.invoiceBilling);
-  for (const [collection, docs] of [['quotes', data.quotes], ['maintenanceContracts', data.maintenanceContracts], ['rescheduleRequests', data.rescheduleRequests], ['reviews', data.reviews]]) {
+  for (const [collection, docs] of [['companies', data.companies], ['quotes', data.quotes], ['maintenanceContracts', data.maintenanceContracts], ['rescheduleRequests', data.rescheduleRequests], ['reviews', data.reviews]]) {
     for (const entry of docs) add(db.collection(collection).doc(entry.id), entry.data);
   }
   for (const job of data.jobs) {

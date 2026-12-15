@@ -1,7 +1,7 @@
 import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { db, storage, auth, functions } from './firebase';
 import { httpsCallable } from 'firebase/functions';
-import { collection, deleteDoc, doc, updateDoc, setDoc, writeBatch, getDoc } from 'firebase/firestore';
+import { collection, deleteDoc, deleteField, doc, updateDoc, setDoc, writeBatch, getDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import {
   signInWithEmailAndPassword,
@@ -18,6 +18,7 @@ import { addPacificDays, formatPacific, pacificDayOf, pacificInputToMillis, paci
 import { calculateDistanceMiles } from './lib/geo';
 import { geocodeAddress } from './lib/geocode';
 import { normalizeEmail, signedInEmail } from './lib/emails';
+import { canSeeBilling, clientCanApprove, clientScope } from './lib/clientAccess';
 import { smsConsentRecord } from './lib/smsConsent';
 import { MAX_ATTACHMENT_BYTES, ATTACHMENT_ACCEPT, PHOTO_MAX_DIMENSION, PHOTO_JPEG_QUALITY, downloadPhotoFile, fileToSquareDataUrl, compressPhotoForUpload } from './lib/media';
 import { prepareBadge, generateBadgePdf } from './lib/badge';
@@ -30,6 +31,7 @@ import useUsers from './hooks/useUsers';
 import { getBreakReturnTime, getBreakStartBlock, getCheckoutBlockReason, isOnBreak } from './lib/jobDisplay';
 
 const ACTIVE_PAGE_SIZE = 50;
+const EMPTY_ACCOUNT = { name: '', email: '', password: '', role: 'tech', phone: '', location: '', companyName: '', companyAccess: 'manager' };
 import TechNameWithPhoto from './features/TechNameWithPhoto';
 import ActiveJobs from './features/ActiveJobs';
 import SchedulingBoard from './features/SchedulingBoard';
@@ -157,7 +159,7 @@ function App() {
   const [newConsumable, setNewConsumable] = useState({ description: '', qty: 1, unitPrice: '', partId: '' });
   const [serviceFeeInputs, setServiceFeeInputs] = useState({});
   const [consumableEdits, setConsumableEdits] = useState({});
-  const [newAccount, setNewAccount] = useState({ name: '', email: '', password: '', role: 'tech', phone: '', location: '' });
+  const [newAccount, setNewAccount] = useState(EMPTY_ACCOUNT);
   const [accountMessage, setAccountMessage] = useState('');
   const [passwordForm, setPasswordForm] = useState({ current: '', next: '', confirm: '' });
   const [passwordMessage, setPasswordMessage] = useState('');
@@ -328,6 +330,8 @@ function App() {
         scheduledEnd: scheduledEndDate,
         status: 'Pending',
         createdByRole: profile.role,
+        // Lets colleagues see it at once; stampClientJob sets the company on every other job
+        ...(profile.role === 'client' && profile.companyId ? { companyId: profile.companyId } : {}),
         billingMigrated: true,
         invoiceSent: false,
         clientSignedOff: false,
@@ -387,6 +391,7 @@ function App() {
         name: newAccount.name.trim(),
         role: newAccount.role,
         phone: newAccount.phone || '',
+        ...(newAccount.role === 'client' && { companyName: newAccount.companyName, companyAccess: newAccount.companyAccess }),
         ...(techGeo && {
           location: techGeo.displayName,
           rawLocation: newAccount.location,
@@ -395,7 +400,7 @@ function App() {
         }),
       });
       setAccountMessage('Account created successfully.');
-      setNewAccount({ name: '', email: '', password: '', role: 'tech', phone: '', location: '' });
+      setNewAccount(EMPTY_ACCOUNT);
     } catch (error) {
       console.error('Create account failed', error);
       setAccountMessage(error.message || 'Unable to create account.');
@@ -548,7 +553,10 @@ function App() {
     if (!nextRole || nextRole === userItem.role) return;
 
     try {
-      await updateDoc(doc(db, 'users', userItem.id), { role: nextRole });
+      await updateDoc(doc(db, 'users', userItem.id), {
+        role: nextRole,
+        ...(nextRole !== 'client' && userItem.companyId ? { companyId: deleteField(), companyName: deleteField(), companyAccess: deleteField() } : {}),
+      });
 
       if (isFieldRole(userItem.role) && !isFieldRole(nextRole)) {
         await deleteDoc(doc(db, 'technicians', userItem.id));
@@ -1044,9 +1052,9 @@ function App() {
     const items = jobConsumables[job.id] || [];
     return {
       ...job,
-      ...(profile?.role === 'admin' || profile?.role === 'client' ? billing : {}),
+      ...(canSeeBilling(profile) ? billing : {}),
       consumables: items.map((item) => (
-        profile?.role === 'admin' || profile?.role === 'client'
+        canSeeBilling(profile)
           ? { ...item, unitPrice: billing.consumablePrices?.[item.id] ?? 0 }
           : item
       )),
@@ -1054,17 +1062,18 @@ function App() {
   };
 
   const jobsWithPrivateData = jobs.map(withPrivateData);
+  const myScope = clientScope(profile, firebaseUser);
   const currentJobs = profile
     ? canStaffManage
       ? jobsWithPrivateData
       : isFieldRole(profile.role)
         ? jobsWithPrivateData.filter((job) => job.assignedTechEmail === signedInEmail(profile, firebaseUser))
-        : jobsWithPrivateData.filter((job) => job.clientEmail === signedInEmail(profile, firebaseUser))
+        : jobsWithPrivateData.filter((job) => job[myScope.field] === myScope.value)
     : [];
 
-  const canViewInvoice = profile?.role === 'admin' || profile?.role === 'client';
+  const canViewInvoice = canSeeBilling(profile);
   const canEditConsumables = profile?.role === 'admin' || isFieldRole(profile?.role);
-  const canDownloadPhotos = canViewInvoice;
+  const canDownloadPhotos = profile?.role === 'admin' || profile?.role === 'client';
   const activeJobsCount = currentJobs.filter((job) => job.status !== 'Completed' && !job.assignedTechEmail && !isJobDispatched(job)).length;
   const assignedJobsCount = currentJobs.filter(isJobAssigned).length;
   const dispatchedJobsCount = currentJobs.filter(isJobDispatched).length;
@@ -1434,8 +1443,8 @@ function App() {
           />
         )}
 
-        {profile.role === 'client' && firebaseUser?.emailVerified && firebaseUser?.email && (
-          <ClientQuotes clientEmail={firebaseUser.email} />
+        {clientCanApprove(profile) && firebaseUser?.emailVerified && firebaseUser?.email && (
+          <ClientQuotes scope={myScope} />
         )}
 
         {canStaffManage && showStaffTab('team') && (

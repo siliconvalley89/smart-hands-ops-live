@@ -20,6 +20,10 @@ describe('clientMessageRecipient', () => {
   it('sends nothing when the job has no customer email', () => {
     expect(clientMessageRecipient({ authorRole: 'admin' }, { client: 'Acme' })).toBeNull();
   });
+
+  it('sends staff replies to everyone at the client company', () => {
+    expect(clientMessageRecipient({ authorRole: 'admin' }, { ...job, companyId: 'acme' })).toEqual({ companyId: 'acme' });
+  });
 });
 
 describe('client thread access and unread state', () => {

@@ -39,6 +39,9 @@ const PERSONAS = Object.freeze({
     email: 'client@sv-demo.example',
     displayName: 'Casey Client (Demo)',
     role: 'client',
+    companyId: 'demo-company-example',
+    companyName: 'Example Compute Co. (Demo)',
+    companyAccess: 'manager',
     label: 'Client, Example Compute',
     description: 'Client portal for Example Compute Co. (Demo): jobs, sign-off, invoices and online payment.',
   }),
@@ -48,6 +51,9 @@ const PERSONAS = Object.freeze({
     email: 'ops@sample-ridge.example',
     displayName: 'Sam Ridge (Demo)',
     role: 'client',
+    companyId: 'demo-company-sample',
+    companyName: 'Sample Ridge Labs (Demo)',
+    companyAccess: 'manager',
     label: 'Client, Sample Ridge Labs',
     description: 'A second client portal: only Sample Ridge Labs (Demo) jobs, including an overdue invoice.',
   }),
@@ -55,6 +61,11 @@ const PERSONAS = Object.freeze({
 
 const PERSONA_KEYS = Object.freeze(Object.keys(PERSONAS));
 const PERSONA_UIDS = Object.freeze(PERSONA_KEYS.map((key) => PERSONAS[key].uid));
+
+// A persona's users/{uid} document.
+const personaProfile = ({ uid, email, displayName, role, companyId, companyName, companyAccess }) => ({
+  uid, email, displayName, role, mustChangePassword: false, demoPersona: true, ...(companyId ? { companyId, companyName, companyAccess } : {}),
+});
 
 // What the sign-in screen is allowed to see: no UIDs or emails.
 const publicPersonaList = () => PERSONA_KEYS.map((key) => ({
@@ -64,4 +75,4 @@ const publicPersonaList = () => PERSONA_KEYS.map((key) => ({
   description: PERSONAS[key].description,
 }));
 
-module.exports = { PERSONAS, PERSONA_KEYS, PERSONA_UIDS, publicPersonaList };
+module.exports = { PERSONAS, PERSONA_KEYS, PERSONA_UIDS, personaProfile, publicPersonaList };

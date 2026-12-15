@@ -90,7 +90,7 @@ jobs:
           TARGETS: ${{ inputs.targets }}
         run: |
           case "$TARGETS" in
-            all) only="functions,firestore:rules,hosting:prod" ;;
+            all) only="functions,firestore:rules,firestore:indexes,hosting:prod" ;;
             hosting) only="hosting:prod" ;;
             functions) only="functions" ;;
             *) echo "Unknown targets: $TARGETS"; exit 1 ;;

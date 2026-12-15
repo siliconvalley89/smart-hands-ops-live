@@ -37,6 +37,7 @@ const tokenFor = async (persona) => (await callable('demoSignIn', { accessCode: 
 
 const PERSONAS = { admin: 'admin', adminAssistant: 'adminAssistant', tech: 'tech', seniorConsultant: 'seniorConsultant', client: 'client', clientSample: 'client' };
 const EMAILS = { admin: 'admin@sv-demo.example', adminAssistant: 'assistant@sv-demo.example', tech: 'tech@sv-demo.example', seniorConsultant: 'consultant@sv-demo.example', client: 'client@sv-demo.example', clientSample: 'ops@sample-ridge.example' };
+const COMPANIES = { client: 'demo-company-example', clientSample: 'demo-company-sample' };
 const isField = (role) => role === 'tech' || role === 'seniorConsultant';
 
 let appCount = 0;
@@ -60,12 +61,12 @@ async function attachLikeApp(db, personaKey) {
   const fail = (label) => (error) => errors.push({ label, code: error.code });
   const completedScope = isField(role)
     ? [where('assignedTechEmail', '==', email), where('billingMigrated', '==', true), where('status', '==', 'Completed')]
-    : role === 'client' ? [where('clientEmail', '==', email), where('status', '==', 'Completed')] : [where('status', '==', 'Completed')];
+    : role === 'client' ? [where('companyId', '==', COMPANIES[personaKey]), where('status', '==', 'Completed')] : [where('status', '==', 'Completed')];
   let openQuery;
   if (role === 'admin') openQuery = query(collection(db, 'jobs'), where('status', '!=', 'Completed'));
   else if (role === 'adminAssistant') openQuery = query(collection(db, 'jobs'), where('billingMigrated', '==', true), where('status', '!=', 'Completed'));
   else if (isField(role)) openQuery = query(collection(db, 'jobs'), where('assignedTechEmail', '==', email), where('billingMigrated', '==', true), where('status', '!=', 'Completed'));
-  else openQuery = query(collection(db, 'jobs'), where('clientEmail', '==', email), where('status', '!=', 'Completed'));
+  else openQuery = query(collection(db, 'jobs'), where('companyId', '==', COMPANIES[personaKey]), where('status', '!=', 'Completed'));
 
   const openIds = await new Promise((resolve) => {
     unsubs.push(onSnapshot(openQuery, (snap) => resolve(snap.docs.map((d) => d.id)), (e) => { fail('open jobs')(e); resolve([]); }));

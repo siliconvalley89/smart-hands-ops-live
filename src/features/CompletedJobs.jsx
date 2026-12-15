@@ -7,6 +7,7 @@ import { formatDate, getPhotoCount } from '../lib/jobDisplay';
 import { downloadInvoice } from '../lib/invoice';
 import { calcInvoiceTotal } from '../lib/invoiceTotals';
 import { getReceivableStatus } from '../lib/payments';
+import ClientSignoff from './ClientSignoff';
 
 export default function CompletedJobs({
   profile,
@@ -130,6 +131,7 @@ export default function CompletedJobs({
                     <div className="space-y-2 text-slate-400 text-sm">
                       {job.clientPhone && <div>Phone: {job.clientPhone}</div>}
                       {job.clientEmail && <div>Email: {job.clientEmail}</div>}
+                      {job.companyName && <div>Company: {job.companyName}</div>}
                       {job.checkInAt && <div>Check-in: {formatDate(job.checkInAt)}</div>}
                       {job.checkOutAt && <div>Check-out: {formatDate(job.checkOutAt)}</div>}
                       {job.checkInLat && job.checkInLng && (
@@ -155,7 +157,7 @@ export default function CompletedJobs({
                           </a>
                         </div>
                       )}
-                      {job.clientSignedOff && <div className="text-emerald-300">Client signed off</div>}
+                      {job.clientSignedOff && <ClientSignoff job={job} />}
                       {job.adminSignedOff && <div className="text-teal-300">Admin signed off{job.adminSignedOffAt ? ` · ${formatDate(job.adminSignedOffAt)}` : ''}</div>}
                     </div>
                     <div className="flex flex-wrap gap-3">

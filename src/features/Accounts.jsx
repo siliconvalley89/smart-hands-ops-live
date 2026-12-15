@@ -1,5 +1,8 @@
 import { Plus } from 'lucide-react';
 import { isFieldRole } from '../lib/roles';
+import { companyCounts } from '../lib/clientAccess';
+import ClientCompanyFields from './ClientCompanyFields';
+import UserCompanyEditor from './UserCompanyEditor';
 
 export default function Accounts({
   isAdmin,
@@ -20,6 +23,7 @@ export default function Accounts({
   updateUserRole,
   deleteUser,
 }) {
+  const companies = companyCounts(users);
   return (
     <section className="rounded-3xl bg-slate-950/60 border border-slate-700 p-6 grid gap-6">
       <div className="flex items-center justify-between gap-4">
@@ -77,6 +81,16 @@ export default function Accounts({
           <option value="adminAssistant">Admin Assistant</option>
         </select>
       </div>
+
+      {newAccount.role === 'client' && (
+        <ClientCompanyFields
+          id="new-account"
+          companies={companies}
+          companyName={newAccount.companyName}
+          companyAccess={newAccount.companyAccess}
+          onChange={(change) => setNewAccount((prev) => ({ ...prev, ...change }))}
+        />
+      )}
 
       {isFieldRole(newAccount.role) && (
         <div className="grid gap-4 md:grid-cols-2">
@@ -167,6 +181,7 @@ export default function Accounts({
                   Delete
                 </button>
               </div>
+              {userItem.role === 'client' && <UserCompanyEditor user={userItem} companies={companies} />}
             </div>
           ))}
         </div>

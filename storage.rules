@@ -13,6 +13,12 @@ service firebase.storage {
       return firestore.get(/databases/(default)/documents/jobs/$(jobId)).data;
     }
 
+    // Same client access as firestore.rules: shared within a company, otherwise by email
+    function clientOwns(job) {
+      let company = firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.get('companyId', '');
+      return company != '' ? job.get('companyId', '') == company : job.clientEmail == request.auth.token.email;
+    }
+
     function isMigrated(job) {
       return 'billingMigrated' in job && job.billingMigrated == true;
     }
@@ -29,7 +35,7 @@ service firebase.storage {
     function canReadJobMedia(jobId) {
       return role() == 'admin' ||
         (role() == 'adminAssistant' && jobData(jobId).status != 'Completed' && isMigrated(jobData(jobId))) ||
-        (role() == 'client' && request.auth.token.email_verified == true && jobData(jobId).clientEmail == request.auth.token.email) ||
+        (role() == 'client' && request.auth.token.email_verified == true && clientOwns(jobData(jobId))) ||
         (isVerifiedStaffTech() && jobData(jobId).assignedTechEmail == request.auth.token.email && isMigrated(jobData(jobId)));
     }
 

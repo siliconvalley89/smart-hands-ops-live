@@ -1,4 +1,5 @@
 const { normalizeEmail } = require('./emails');
+const { parseCompany } = require('./companies');
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const FIELD_ROLES = ['tech', 'seniorConsultant'];
@@ -25,6 +26,11 @@ function parseStaffAccount(data) {
     if (!location || location.length > 300) return { error: 'Enter a base location for field staff accounts.' };
     if (!Number.isFinite(data?.lat) || !Number.isFinite(data?.lng)) return { error: 'Base location could not be located.' };
     Object.assign(account, { location, rawLocation: trimmed(data?.rawLocation) || location, lat: data.lat, lng: data.lng });
+  }
+  if (role === 'client') {
+    const { error, ...company } = parseCompany(data);
+    if (error) return { error };
+    Object.assign(account, company);
   }
   return { account };
 }

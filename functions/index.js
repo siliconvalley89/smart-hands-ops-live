@@ -15,6 +15,7 @@ const Stripe = require('stripe');
 const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession, demoPaymentRecord } = require('./stripe');
 const { validateWebsiteIntake } = require('./websiteIntake');
 const { normalizeEmail } = require('./emails');
+const { parseCompany, canApprove, ownsRecord, findOrCreateCompany, companyFields, syncRecordCompany, syncClientRecords } = require('./companies');
 const { REVERT_FIELDS, getTargetWindowMs, hasTechConflict, needsConflictCheck, toMillisValue } = require('./schedule');
 const { FIELD_ROLES, parseStaffAccount } = require('./accounts');
 const { FREQUENCIES, advanceOccurrence, dueOccurrences } = require('./contracts');
@@ -519,9 +520,12 @@ exports.notifyOnClientMessageCreated = onDocumentCreated(
 
     const recipient = clientMessageRecipient(message, job);
     if (!recipient) return null;
-    const query = recipient.email
-      ? db.collection('users').where('email', '==', recipient.email).limit(1)
-      : db.collection('users').where('role', 'in', recipient.roles);
+    const users = db.collection('users');
+    const query = recipient.companyId
+      ? users.where('companyId', '==', recipient.companyId).where('role', '==', 'client')
+      : recipient.email
+        ? users.where('email', '==', recipient.email).limit(1)
+        : users.where('role', 'in', recipient.roles);
     const targets = await getPushTargets(query);
     await sendJobPush(targets, jobId, { ...messagePushText(message, job), tag: `client-message-${jobId}` });
     return null;
@@ -916,6 +920,17 @@ exports.resendInvoiceEmail = onCall(
   },
 );
 
+// The signed-in client's login and profile. Throws unless they are verified and allowed to approve
+// and pay for their company (company team members are not).
+async function requireClientApprover(request, message) {
+  const token = request.auth?.token;
+  if (token?.role !== 'client' || token.email_verified !== true) throw new HttpsError('permission-denied', message);
+  const user = (await getFirestore().collection('users').doc(request.auth.uid).get()).data();
+  if (!user) throw new HttpsError('permission-denied', message);
+  if (!canApprove(user)) throw new HttpsError('permission-denied', 'Ask a manager at your company to do this.');
+  return { uid: request.auth.uid, email: token.email, user };
+}
+
 // Returns the saved invoice PDF to the admin or the job's own client; clients never read invoiceBilling
 exports.getInvoicePdf = onCall(async (request) => {
   const token = request.auth?.token;
@@ -924,10 +939,13 @@ exports.getInvoicePdf = onCall(async (request) => {
   const snap = await getFirestore().collection('jobs').doc(jobId).get();
   if (!snap.exists) throw new HttpsError('not-found', 'Job not found.');
   const job = snap.data();
-  const isOwnerClient = token?.role === 'client' && token.email_verified === true && job.clientEmail === token.email;
-  if (token?.role !== 'admin' && !isOwnerClient) throw new HttpsError('permission-denied', 'You cannot access this invoice.');
+  if (token?.role !== 'admin') {
+    const client = await requireClientApprover(request, 'You cannot access this invoice.');
+    if (!ownsRecord(client.user, client.email, job)) throw new HttpsError('permission-denied', 'You cannot access this invoice.');
+  }
   if (!job.adminSignedOff || !job.invoicePdfPath) throw new HttpsError('failed-precondition', 'This invoice is not available yet.');
   const [pdfBytes] = await getStorage().bucket().file(job.invoicePdfPath).download();
+  if (token.role === 'client') await addAuditEntry({ entityType: 'job', jobId, action: 'invoiceOpened' }, token.email);
   return { base64: pdfBytes.toString('base64') };
 });
 
@@ -969,6 +987,7 @@ exports.createStaffAccount = onCall(
     });
 
     try {
+      const company = account.companyName ? await findOrCreateCompany(db, account.companyName, request.auth.token.email) : null;
       const batch = db.batch();
       batch.set(db.collection('users').doc(user.uid), {
         uid: user.uid,
@@ -976,6 +995,7 @@ exports.createStaffAccount = onCall(
         email: account.email,
         role: account.role,
         mustChangePassword: true,
+        ...(company && { ...companyFields(company), companyAccess: account.companyAccess }),
       });
       if (FIELD_ROLES.includes(account.role)) {
         batch.set(db.collection('technicians').doc(user.uid), {
@@ -992,8 +1012,10 @@ exports.createStaffAccount = onCall(
         });
       }
       await batch.commit();
+      // Requests they already sent (for example from the website) join the company too
+      if (company) await syncClientRecords(db, account.email, company);
     } catch (err) {
-      await getAuth().deleteUser(user.uid).catch(() => {});
+      await Promise.all([getAuth().deleteUser(user.uid).catch(() => {}), db.collection('users').doc(user.uid).delete().catch(() => {})]);
       throw err;
     }
 
@@ -1021,6 +1043,56 @@ exports.createStaffAccount = onCall(
     return { uid: user.uid };
   },
 );
+
+// Puts a client login in a company (created if the name is new), changes their access level, or takes
+// them out of it. Records under their email move with them. Admins only.
+exports.setClientCompany = onCall(async (request) => {
+  if (request.auth?.token?.role !== 'admin') throw new HttpsError('permission-denied', 'Only admins can change client companies.');
+  const uid = request.data?.uid;
+  if (!uid || typeof uid !== 'string') throw new HttpsError('invalid-argument', 'Missing user.');
+  const { companyName, companyAccess, error } = parseCompany(request.data);
+  if (error) throw new HttpsError('invalid-argument', error);
+
+  const db = getFirestore();
+  const userRef = db.collection('users').doc(uid);
+  const user = (await userRef.get()).data();
+  if (!user) throw new HttpsError('not-found', 'User not found.');
+  if (user.role !== 'client') throw new HttpsError('failed-precondition', 'Only client accounts can belong to a company.');
+
+  const company = companyName ? await findOrCreateCompany(db, companyName, request.auth.token.email) : null;
+  // The profile first: a record created meanwhile is then matched by stampClientJob or by the sync below
+  await userRef.update({ ...companyFields(company), companyAccess: company ? companyAccess : FieldValue.delete() });
+  const recordsMoved = await syncClientRecords(db, user.email, company);
+  await addAuditEntry({
+    entityType: 'account',
+    action: 'companyChanged',
+    details: { user: user.email || uid, company: company?.companyName || '', access: companyAccess, previousCompany: user.companyName || '', previousAccess: user.companyId ? user.companyAccess || 'manager' : '' },
+  }, request.auth.token.email);
+  return { companyName: company?.companyName || '', created: Boolean(company?.created), recordsMoved };
+});
+
+// Keeps a job under its client's company, and records which person signed it off. updatedBy is
+// checked against the signed-in email by firestore.rules, so it is always the person who signed.
+exports.stampClientJob = onDocumentWritten('jobs/{jobId}', async (event) => {
+  if (!event.data.after.exists || await skipDuringDemoReset(event)) return null;
+  const before = event.data.before.data();
+  const after = event.data.after.data();
+  const db = getFirestore();
+  if (before?.clientEmail !== after.clientEmail) await syncRecordCompany(db, event.data.after.ref, { created: !before });
+  if (before && !before.clientSignedOff && after.clientSignedOff === true) {
+    const { actorEmail, actorName } = await auditActor(after.updatedBy);
+    await event.data.after.ref.update({ clientSignedOffBy: actorEmail, clientSignedOffName: actorName, clientSignedOffAt: new Date(event.time) });
+  }
+  return null;
+});
+
+exports.stampClientQuote = onDocumentWritten('quotes/{quoteId}', async (event) => {
+  if (!event.data.after.exists || await skipDuringDemoReset(event)) return null;
+  const before = event.data.before.data();
+  if (before?.clientEmail === event.data.after.data().clientEmail) return null;
+  await syncRecordCompany(getFirestore(), event.data.after.ref, { created: !before });
+  return null;
+});
 
 const CONTRACT_LEAD_MS = 7 * 24 * 60 * 60 * 1000;
 const CONTRACT_JOBS_PER_RUN = 12;
@@ -1120,10 +1192,7 @@ exports.sendQuoteEmailOnSend = onDocumentUpdated(
 
 // Client accepts a sent quote; creates the pending job and its billing in one transaction
 exports.acceptQuote = onCall(async (request) => {
-  const token = request.auth?.token;
-  if (token?.role !== 'client' || token.email_verified !== true) {
-    throw new HttpsError('permission-denied', 'Only verified clients can accept quotes.');
-  }
+  const client = await requireClientApprover(request, 'Only verified clients can accept quotes.');
   const quoteId = String(request.data?.quoteId || '').trim();
   if (!quoteId) throw new HttpsError('invalid-argument', 'Missing quote.');
 
@@ -1136,13 +1205,13 @@ exports.acceptQuote = onCall(async (request) => {
     const snap = await tx.get(quoteRef);
     if (!snap.exists) throw new HttpsError('not-found', 'Quote not found.');
     const quote = snap.data();
-    if (quote.clientEmail !== token.email) {
+    if (!ownsRecord(client.user, client.email, quote)) {
       throw new HttpsError('permission-denied', 'This quote is not yours.');
     }
     const problem = quoteAcceptProblem(quote, now.getTime());
     if (problem) throw new HttpsError('failed-precondition', problem);
 
-    const { job, billing, consumables } = buildQuoteJob(quote, { quoteId, acceptedBy: token.email, now });
+    const { job, billing, consumables } = buildQuoteJob(quote, { quoteId, acceptedBy: client.email, now });
     tx.set(jobRef, job);
     const consumablePrices = {};
     for (const item of consumables) {
@@ -1151,9 +1220,12 @@ exports.acceptQuote = onCall(async (request) => {
       consumablePrices[itemRef.id] = item.unitPrice;
     }
     tx.set(db.collection('jobBilling').doc(jobRef.id), { ...billing, consumablePrices });
-    tx.update(quoteRef, { status: 'Accepted', acceptedAt: now, jobId: jobRef.id, updatedBy: token.email, updatedAt: now });
+    tx.update(quoteRef, {
+      status: 'Accepted', acceptedAt: now, acceptedBy: client.email, acceptedByName: client.user.displayName || '', jobId: jobRef.id, updatedBy: client.email, updatedAt: now,
+    });
   });
 
+  await addAuditEntry({ entityType: 'quote', jobId: jobRef.id, quoteId, action: 'quoteAccepted' }, client.email);
   return { jobId: jobRef.id };
 });
 
@@ -1161,6 +1233,9 @@ exports.acceptQuote = onCall(async (request) => {
 exports.notifyAdminsOnRescheduleRequest = onDocumentCreated('rescheduleRequests/{requestId}', async (event) => {
   if (await skipDuringDemoReset(event)) return null;
   const request = event.data.data();
+  await addAuditEntry({
+    entityType: 'job', jobId: request.jobId, action: 'rescheduleRequested', details: { note: request.note || '', preferredFor: auditValue(request.preferredFor) },
+  }, request.createdBy);
   await notifyAdmins(request.jobId, {
     title: 'Client asked to reschedule',
     body: String(request.note || '').slice(0, 120) || 'Open the app for details',
@@ -1214,16 +1289,13 @@ exports.emailClientOnRescheduleDecision = onDocumentUpdated(
 
 // Clients pay the full open balance; Stripe Checkout collects the card and the webhook records it
 exports.createPaymentCheckout = onCall({ secrets: [stripeSecretKey] }, async (request) => {
-  const token = request.auth?.token;
-  if (token?.role !== 'client' || token.email_verified !== true) {
-    throw new HttpsError('permission-denied', 'Only verified clients can pay online.');
-  }
+  const client = await requireClientApprover(request, 'Only verified clients can pay online.');
   const jobId = String(request.data?.jobId || '').trim();
   if (!jobId) throw new HttpsError('invalid-argument', 'Missing job.');
   const snap = await getFirestore().collection('jobs').doc(jobId).get();
   if (!snap.exists) throw new HttpsError('not-found', 'Job not found.');
   const job = snap.data();
-  if (job.clientEmail !== token.email) throw new HttpsError('permission-denied', 'This job is not yours.');
+  if (!ownsRecord(client.user, client.email, job)) throw new HttpsError('permission-denied', 'This job is not yours.');
 
   const { balance } = await getInvoiceBalance(jobId);
   const balanceCents = Math.round(balance * 100);
@@ -1231,7 +1303,7 @@ exports.createPaymentCheckout = onCall({ secrets: [stripeSecretKey] }, async (re
   if (problem) throw new HttpsError('failed-precondition', problem);
 
   // Outside production, Stripe is never contacted; the payment is simulated instead.
-  if (!isLive()) return simulateCheckoutPayment({ uid: request.auth.uid, jobRef: snap.ref, jobId, balanceCents });
+  if (!isLive()) return simulateCheckoutPayment({ payer: client, jobRef: snap.ref, jobId, balanceCents });
 
   const db = getFirestore();
   const billingRef = db.collection('jobBilling').doc(jobId);
@@ -1244,6 +1316,7 @@ exports.createPaymentCheckout = onCall({ secrets: [stripeSecretKey] }, async (re
       const paymentRecorded = (await snap.ref.collection('payments').doc(`stripe_${previous.id}`).get()).exists;
       const action = checkoutAction(previous, {
         amountCents: balanceCents,
+        samePayer: previous.metadata?.paidByUid === client.uid,
         paymentRecorded,
         paymentFailed: openCheckout.paymentFailed === true || (await bankTransferFailed(stripe, previous)),
       });
@@ -1258,8 +1331,8 @@ exports.createPaymentCheckout = onCall({ secrets: [stripeSecretKey] }, async (re
     }
 
     const session = await stripe.checkout.sessions.create(
-      checkoutSessionParams({ jobId, job, amountCents: balanceCents }),
-      { idempotencyKey: `checkout-${jobId}-${balanceCents}-${previous?.id || 'none'}-${Math.floor(Date.now() / (10 * 60 * 1000))}` },
+      checkoutSessionParams({ jobId, job, amountCents: balanceCents, payer: client }),
+      { idempotencyKey: `checkout-${jobId}-${client.uid}-${balanceCents}-${previous?.id || 'none'}-${Math.floor(Date.now() / (10 * 60 * 1000))}` },
     );
     // An idempotent replay can return a session that has already settled; the client should retry in a few minutes
     if (session.status !== 'open') throw new HttpsError('unavailable', 'Please try again in a few minutes.');
@@ -1291,7 +1364,7 @@ async function releaseCheckout(billingRef) {
 
 // Demo / emulator checkout: records the payment the Stripe webhook would have recorded,
 // tagged demo: true, so the balance and paid state update immediately. No Stripe call.
-async function simulateCheckoutPayment({ uid, jobRef, jobId, balanceCents }) {
+async function simulateCheckoutPayment({ payer, jobRef, jobId, balanceCents }) {
   const billingRef = getFirestore().collection('jobBilling').doc(jobId);
   await claimCheckout(billingRef);
   try {
@@ -1299,6 +1372,8 @@ async function simulateCheckoutPayment({ uid, jobRef, jobId, balanceCents }) {
       ...demoPaymentRecord({ balanceCents }),
       recordedAt: FieldValue.serverTimestamp(),
       recordedBy: 'demo-simulation',
+      paidBy: payer.email,
+      paidByUid: payer.uid,
       voided: false,
     });
   } finally {
@@ -1307,7 +1382,7 @@ async function simulateCheckoutPayment({ uid, jobRef, jobId, balanceCents }) {
   const amount = balanceCents / 100;
   await outbound.simulate('payment', {
     summary: `Payment of $${amount.toFixed(2)} simulated — no card charged`,
-    recipientUids: [uid],
+    recipientUids: [payer.uid],
   });
   await notifyAdmins(jobId, {
     title: 'Online payment received',
@@ -1415,7 +1490,8 @@ exports.syncRoleClaim = onDocumentWritten('users/{uid}', async (event) => {
 // Called by your business website's contact/service form.
 // Replace the cors origin with your website's actual domain for tighter security.
 // ── Audit log: job changes and payment events, written server-side and readable by admins only ──
-const AUDIT_IGNORED_JOB_FIELDS = ['updatedAt', 'updatedBy', 'photoCounts', 'lastMessageAt', 'lastMessageBy', 'lastClientMessageAt', 'lastClientMessageBy'];
+// The company ID goes with companyName; the sign-off stamp repeats the entry for the sign-off itself
+const AUDIT_IGNORED_JOB_FIELDS = ['companyId', 'clientSignedOffBy', 'clientSignedOffName', 'clientSignedOffAt', 'updatedAt', 'updatedBy', 'photoCounts', 'lastMessageAt', 'lastMessageBy', 'lastClientMessageAt', 'lastClientMessageBy'];
 const AUDIT_DETAIL_FIELDS = ['client', 'task', 'status', 'scheduledFor'];
 
 function auditValue(value) {
@@ -1426,6 +1502,17 @@ function auditValue(value) {
   return '(object)';
 }
 
+// Who acted: their verified email, plus their name as it was at the time (it outlives the account)
+async function auditActor(email) {
+  if (!email) return { actorEmail: null, actorName: null };
+  const snap = await getFirestore().collection('users').where('email', '==', email).limit(1).get();
+  return { actorEmail: email, actorName: snap.docs[0]?.get('displayName') || null };
+}
+
+async function addAuditEntry(entry, actorEmail) {
+  await getFirestore().collection('auditLog').add({ ...entry, ...(await auditActor(actorEmail)), createdAt: FieldValue.serverTimestamp() });
+}
+
 function auditDetails(data) {
   return Object.fromEntries(AUDIT_DETAIL_FIELDS.map((field) => [field, auditValue(data[field])]));
 }
@@ -1434,15 +1521,15 @@ exports.auditJobWrites = onDocumentWritten('jobs/{jobId}', async (event) => {
   if (await skipDuringDemoReset(event)) return null;
   const before = event.data.before.exists ? event.data.before.data() : null;
   const after = event.data.after.exists ? event.data.after.data() : null;
-  const base = { entityType: 'job', jobId: event.params.jobId, createdAt: FieldValue.serverTimestamp() };
+  const base = { entityType: 'job', jobId: event.params.jobId };
 
   if (!before && after) {
-    await getFirestore().collection('auditLog').add({ ...base, action: 'created', actorEmail: after.updatedBy || null, details: auditDetails(after) });
+    await addAuditEntry({ ...base, action: 'created', details: auditDetails(after) }, after.updatedBy);
     return null;
   }
   if (before && !after) {
     // Deletes are preceded by a client stamp of updatedBy, so the last editor is recorded
-    await getFirestore().collection('auditLog').add({ ...base, action: 'deleted', actorEmail: before.updatedBy || null, details: auditDetails(before) });
+    await addAuditEntry({ ...base, action: 'deleted', details: auditDetails(before) }, before.updatedBy);
     return null;
   }
 
@@ -1457,12 +1544,7 @@ exports.auditJobWrites = onDocumentWritten('jobs/{jobId}', async (event) => {
 
   // Client writes always bump updatedAt together with updatedBy; server writes leave both alone
   const clientWrite = auditValue(before.updatedAt) !== auditValue(after.updatedAt);
-  await getFirestore().collection('auditLog').add({
-    ...base,
-    action: 'updated',
-    actorEmail: clientWrite ? (after.updatedBy || null) : null,
-    changes,
-  });
+  await addAuditEntry({ ...base, action: 'updated', changes }, clientWrite ? after.updatedBy : null);
   return null;
 });
 
@@ -1472,21 +1554,20 @@ exports.auditPaymentWrites = onDocumentWritten('jobs/{jobId}/payments/{paymentId
   const after = event.data.after.exists ? event.data.after.data() : null;
   if (!after) return null;
 
-  const base = { entityType: 'payment', jobId: event.params.jobId, paymentId: event.params.paymentId, createdAt: FieldValue.serverTimestamp() };
+  const base = { entityType: 'payment', jobId: event.params.jobId, paymentId: event.params.paymentId };
   if (!before) {
-    await getFirestore().collection('auditLog').add({
+    // Online payments name the person who paid; the rest, the admin who recorded them
+    await addAuditEntry({
       ...base,
-      action: 'recorded',
-      actorEmail: after.recordedBy || null,
+      action: after.paidBy ? 'paid' : 'recorded',
       details: { amount: after.amount, method: after.method, reference: after.reference || '' },
-    });
+    }, after.paidBy || after.recordedBy);
   } else if (!before.voided && after.voided) {
-    await getFirestore().collection('auditLog').add({
+    await addAuditEntry({
       ...base,
       action: 'voided',
-      actorEmail: after.voidedBy || null,
       details: { amount: after.amount, method: after.method, reason: after.voidReason || '' },
-    });
+    }, after.voidedBy);
   }
   return null;
 });

@@ -26,7 +26,8 @@ describe('checkoutProblem', () => {
 });
 
 describe('checkoutSessionParams', () => {
-  const params = checkoutSessionParams({ jobId: 'job1', job: payable, amountCents: 12345 });
+  const payer = { uid: 'pat-uid', email: 'pat@test.dev' };
+  const params = checkoutSessionParams({ jobId: 'job1', job: payable, amountCents: 12345, payer });
 
   it('creates a one-time card payment for the exact cents owed', () => {
     expect(params.mode).toBe('payment');
@@ -34,11 +35,12 @@ describe('checkoutSessionParams', () => {
     expect(params.line_items[0].quantity).toBe(1);
   });
 
-  it('ties the session to the job and the client email', () => {
+  it('ties the session to the job and to the person paying, not the job contact', () => {
     expect(params.client_reference_id).toBe('job1');
-    expect(params.metadata).toEqual({ jobId: 'job1' });
-    expect(params.payment_intent_data.metadata).toEqual({ jobId: 'job1' });
-    expect(params.customer_email).toBe('client@test.dev');
+    const metadata = { jobId: 'job1', paidBy: 'pat@test.dev', paidByUid: 'pat-uid' };
+    expect(params.metadata).toEqual(metadata);
+    expect(params.payment_intent_data.metadata).toEqual(metadata);
+    expect(params.customer_email).toBe('pat@test.dev');
   });
 
   it('returns the client to the app with a payment flag', () => {
@@ -47,7 +49,7 @@ describe('checkoutSessionParams', () => {
   });
 
   it('truncates a long task description to 200 characters', () => {
-    const long = checkoutSessionParams({ jobId: 'j', job: { ...payable, task: 'x'.repeat(300) }, amountCents: 100 });
+    const long = checkoutSessionParams({ jobId: 'j', job: { ...payable, task: 'x'.repeat(300) }, amountCents: 100, payer });
     expect(long.line_items[0].price_data.product_data.description).toHaveLength(200);
   });
 });
@@ -64,6 +66,12 @@ describe('paymentFromCheckoutSession', () => {
     expect(payment.receivedAt).toEqual(new Date(1790000000 * 1000));
   });
 
+  it('names the person who paid, when the session says', () => {
+    const metadata = { jobId: 'job1', paidBy: 'pat@test.dev', paidByUid: 'pat-uid' };
+    expect(paymentFromCheckoutSession({ id: 'cs_4', amount_total: 500, created: 1, metadata })).toMatchObject({ paidBy: 'pat@test.dev', paidByUid: 'pat-uid' });
+    expect(paymentFromCheckoutSession({ id: 'cs_5', amount_total: 500, created: 1, metadata: { jobId: 'job1' } })).not.toHaveProperty('paidBy');
+  });
+
   it('falls back to the session id when there is no payment intent', () => {
     expect(paymentFromCheckoutSession({ id: 'cs_2', amount_total: 500, created: 1 }).reference).toBe('cs_2');
   });
@@ -75,7 +83,7 @@ describe('paymentFromCheckoutSession', () => {
 
 describe('checkoutAction', () => {
   const open = (amount_total) => ({ id: 'cs_open', status: 'open', amount_total });
-  const base = { amountCents: 5000, paymentRecorded: false, paymentFailed: false };
+  const base = { amountCents: 5000, samePayer: true, paymentRecorded: false, paymentFailed: false };
 
   it('creates a session when there is none or the last one expired', () => {
     expect(checkoutAction(null, base)).toBe('create');
@@ -84,6 +92,10 @@ describe('checkoutAction', () => {
 
   it('reuses an open session for the same amount', () => {
     expect(checkoutAction(open(5000), base)).toBe('reuse');
+  });
+
+  it('replaces an open session that a colleague started', () => {
+    expect(checkoutAction(open(5000), { ...base, samePayer: false })).toBe('expire');
   });
 
   it('expires an open session when the balance has changed', () => {
