@@ -14,6 +14,7 @@ const { quoteTotalCents, quoteAcceptProblem, buildQuoteJob } = require('./quote'
 const Stripe = require('stripe');
 const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession, demoPaymentRecord } = require('./stripe');
 const { validateWebsiteIntake } = require('./websiteIntake');
+const { normalizeEmail } = require('./emails');
 const { REVERT_FIELDS, getTargetWindowMs, hasTechConflict, needsConflictCheck, toMillisValue } = require('./schedule');
 const { FIELD_ROLES, parseStaffAccount } = require('./accounts');
 const { FREQUENCIES, advanceOccurrence, dueOccurrences } = require('./contracts');
@@ -1035,7 +1036,7 @@ async function createContractJob(db, contractId, occurrenceMs) {
     if (contract.active !== true || toMillisValue(contract.nextRunAt) !== occurrenceMs) return false;
     tx.set(jobRef, {
       client: contract.client || '',
-      clientEmail: contract.clientEmail || '',
+      clientEmail: normalizeEmail(contract.clientEmail),
       clientPhone: contract.clientPhone || '',
       location: contract.location || '',
       rawLocation: contract.rawLocation || '',
@@ -1624,7 +1625,7 @@ exports.createJobFromWebsite = onRequest({ invoker: 'public', cors: ['https://ww
   const jobData = {
     client:            fullName,
     clientCompany:     companyName || '',
-    clientEmail:       email,
+    clientEmail:       normalizeEmail(email),
     clientPhone:       phone.trim(),
     location:          '',
     rawLocation:       '',

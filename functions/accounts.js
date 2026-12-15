@@ -1,3 +1,5 @@
+const { normalizeEmail } = require('./emails');
+
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const FIELD_ROLES = ['tech', 'seniorConsultant'];
 const ROLES = ['client', 'adminAssistant', ...FIELD_ROLES];
@@ -5,7 +7,7 @@ const ROLES = ['client', 'adminAssistant', ...FIELD_ROLES];
 const trimmed = (value) => (typeof value === 'string' ? value.trim() : '');
 
 function parseStaffAccount(data) {
-  const email = trimmed(data?.email);
+  const email = normalizeEmail(data?.email);
   const password = typeof data?.password === 'string' ? data.password : '';
   const name = trimmed(data?.name);
   const role = data?.role;
