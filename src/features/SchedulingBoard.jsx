@@ -22,7 +22,7 @@ import {
   pacificWeekDays,
 } from '../lib/pacificTime';
 
-const PX_PER_MINUTE = 0.5;
+const PX_PER_MINUTE = 1;
 const GRID_HEIGHT = (BOARD_END_MINUTE - BOARD_START_MINUTE) * PX_PER_MINUTE;
 const HOUR_LINES = `repeating-linear-gradient(to bottom, transparent 0, transparent ${60 * PX_PER_MINUTE - 1}px, rgba(148,163,184,0.15) ${60 * PX_PER_MINUTE}px)`;
 const UNASSIGNED = '__unassigned__';
