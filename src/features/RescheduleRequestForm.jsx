@@ -8,8 +8,9 @@ import { pacificInputToMillis } from '../lib/pacificTime';
 
 const NOTE_MAX = 500;
 
-export default function RescheduleRequestForm({ job }) {
+export default function RescheduleRequestForm({ job, profile }) {
   const clientEmail = auth.currentUser?.email || '';
+  const companyId = profile?.companyId || '';
   const [requests, setRequests] = useState([]);
   const [note, setNote] = useState('');
   const [preferred, setPreferred] = useState('');
@@ -21,7 +22,7 @@ export default function RescheduleRequestForm({ job }) {
     if (!clientEmail) return undefined;
     const q = query(
       collection(db, 'rescheduleRequests'),
-      where('clientEmail', '==', clientEmail),
+      companyId ? where('companyId', '==', companyId) : where('clientEmail', '==', clientEmail),
       where('jobId', '==', job.id),
     );
     return onSnapshot(
@@ -36,7 +37,7 @@ export default function RescheduleRequestForm({ job }) {
         setError('Unable to load your reschedule requests.');
       },
     );
-  }, [clientEmail, job.id]);
+  }, [clientEmail, companyId, job.id]);
 
   const openRequest = requests.find((r) => r.status === 'Open');
   const lastResolved = requests.find((r) => r.status !== 'Open');
@@ -60,6 +61,7 @@ export default function RescheduleRequestForm({ job }) {
       await addDoc(collection(db, 'rescheduleRequests'), {
         jobId: job.id,
         clientEmail,
+        ...(companyId ? { companyId } : {}),
         note: trimmed.slice(0, NOTE_MAX),
         status: 'Open',
         createdAt: new Date(),
@@ -84,7 +86,7 @@ export default function RescheduleRequestForm({ job }) {
       </div>
       {openRequest ? (
         <p className="text-amber-300 text-sm">
-          Your request for a new time was sent {formatDate(openRequest.createdAt)} and is waiting for the office to confirm.
+          {openRequest.createdBy === clientEmail ? 'Your request' : `A request from ${openRequest.createdBy}`} for a new time was sent {formatDate(openRequest.createdAt)} and is waiting for the office to confirm.
         </p>
       ) : (
         <form onSubmit={submit} className="grid gap-3">
@@ -119,8 +121,8 @@ export default function RescheduleRequestForm({ job }) {
       {!openRequest && lastResolved && (
         <p className="mt-3 text-xs text-slate-400">
           {lastResolved.status === 'Approved'
-            ? `Your last request was approved${lastResolved.resolvedAt ? ` on ${formatDate(lastResolved.resolvedAt)}` : ''}. Check the scheduled time above.`
-            : 'Your last request was not approved. Contact the office to discuss other options.'}
+            ? `The last request was approved${lastResolved.resolvedAt ? ` on ${formatDate(lastResolved.resolvedAt)}` : ''}. Check the scheduled time above.`
+            : 'The last request was not approved. Contact the office to discuss other options.'}
         </p>
       )}
       {error && openRequest && <div className="mt-2 text-sm text-red-300">{error}</div>}

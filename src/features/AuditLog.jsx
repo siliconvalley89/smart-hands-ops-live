@@ -9,6 +9,10 @@ const ACTION_LABELS = {
   deleted: 'Job deleted',
   recorded: 'Payment recorded',
   voided: 'Payment voided',
+  paid: 'Online payment made',
+  quoteAccepted: 'Quote accepted',
+  rescheduleRequested: 'New time requested',
+  invoiceOpened: 'Invoice opened by client',
 };
 
 const displayValue = (value) => (value === null || value === undefined || value === '' ? '—' : String(value));
@@ -95,7 +99,7 @@ export default function AuditLog() {
                     <div className="font-semibold text-white">{ACTION_LABELS[entry.action] || entry.action}</div>
                     <div className="text-xs text-slate-400">{entry.createdAt ? formatDate(entry.createdAt) : 'Pending'}</div>
                   </div>
-                  <div className="text-slate-400 text-xs mt-1">By {entry.actorEmail || 'System'}</div>
+                  <div className="text-slate-400 text-xs mt-1">By {entry.actorName ? `${entry.actorName} (${entry.actorEmail})` : entry.actorEmail || 'System'}</div>
 
                   {entry.action === 'updated' && entry.changes && (
                     <ul className="mt-3 grid gap-1 text-sm text-slate-300">

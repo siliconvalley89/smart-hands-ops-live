@@ -33,6 +33,28 @@ service cloud.firestore {
       return isClient() && request.auth.token.email_verified == true;
     }
 
+    // Client access (functions/companies.js has the same rules). Someone in a company shares that
+    // company's records; a client with no company sees only records under their own email. This
+    // reads the profile, not the token, so moving or removing someone applies immediately.
+    function clientProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function clientCompany() {
+      return clientProfile().get('companyId', '');
+    }
+
+    function clientOwns(record) {
+      return isVerifiedClient() && (clientCompany() != ''
+        ? record.get('companyId', '') == clientCompany()
+        : record.clientEmail == request.auth.token.email);
+    }
+
+    // Company team members cannot sign off, accept quotes, pay, or see quotes and invoices
+    function clientCanApprove() {
+      return isVerifiedClient() && clientProfile().get('companyAccess', 'manager') != 'member';
+    }
+
     function jobHasNoEmbeddedBilling(job) {
       return job.get('billingMigrated', false) == true &&
         !job.keys().hasAny(['serviceFee', 'serviceFeeDescription', 'consumables']);
@@ -43,7 +65,7 @@ service cloud.firestore {
       return jobHasNoEmbeddedBilling(job) && (
         isAdmin() ||
         (isAdminAssistant() && job.status != 'Completed') ||
-        (isVerifiedClient() && job.clientEmail == request.auth.token.email) ||
+        clientOwns(job) ||
         (isVerifiedTech() && job.assignedTechEmail == request.auth.token.email)
       );
     }
@@ -83,7 +105,7 @@ service cloud.firestore {
       let job = get(/databases/$(database)/documents/jobs/$(jobId)).data;
       return isAdmin() ||
         (isAdminAssistant() && job.status != 'Completed' && job.get('billingMigrated', false) == true) ||
-        (isVerifiedClient() && job.clientEmail == request.auth.token.email) ||
+        clientOwns(job) ||
         (isVerifiedTech() && job.assignedTechEmail == request.auth.token.email && job.get('billingMigrated', false) == true);
     }
 
@@ -98,7 +120,7 @@ service cloud.firestore {
       let job = get(/databases/$(database)/documents/jobs/$(jobId)).data;
       return isAdmin() ||
         (isAdminAssistant() && job.status != 'Completed' && job.get('billingMigrated', false) == true) ||
-        (isVerifiedClient() && job.clientEmail == request.auth.token.email);
+        clientOwns(job);
     }
 
     function canReadJobThread(jobId) {
@@ -165,6 +187,12 @@ service cloud.firestore {
       }
     }
 
+    // Written only by Cloud Functions (createStaffAccount, setClientCompany)
+    match /companies/{companyId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
     match /technicians/{techId} {
       allow read: if isAdmin() || isAdminAssistant() || (isTech() && request.auth.uid == techId);
       allow create: if isAdmin();
@@ -180,7 +208,7 @@ service cloud.firestore {
       allow read: if isSignedIn() && (
         isAdmin() ||
         (isAdminAssistant() && resource.data.status != 'Completed' && resource.data.get('billingMigrated', false) == true) ||
-        (isVerifiedClient() && resource.data.clientEmail == request.auth.token.email) ||
+        clientOwns(resource.data) ||
         (isVerifiedTech() &&
           resource.data.assignedTechEmail == request.auth.token.email &&
           resource.data.get('billingMigrated', false) == true)
@@ -204,6 +232,7 @@ service cloud.firestore {
           request.resource.data.get('invoiceSent', false) == false) ||
         (isVerifiedClient() &&
           request.resource.data.clientEmail == request.auth.token.email &&
+          request.resource.data.get('companyId', '') in ['', clientCompany()] &&
           request.resource.data.status == 'Pending' &&
           request.resource.data.get('invoiceSent', false) == false &&
           request.resource.data.get('clientSignedOff', false) == false &&
@@ -212,7 +241,7 @@ service cloud.firestore {
           request.resource.data.keys().hasOnly([
             'client', 'clientEmail', 'clientPhone', 'location', 'rawLocation', 'lat', 'lng',
             'task', 'details', 'serialNumber', 'scheduledFor', 'scheduledEnd', 'status',
-            'billingMigrated', 'invoiceSent',
+            'billingMigrated', 'invoiceSent', 'companyId',
             'clientSignedOff', 'createdAt', 'createdByRole', 'updatedBy'
           ]) &&
           request.resource.data.get('updatedBy', '') == request.auth.token.email)
@@ -254,8 +283,9 @@ service cloud.firestore {
           (request.resource.data.status != 'Ready for Signoff' || resource.data.status == 'Ready for Signoff' ||
             (request.resource.data.get('checkInAt', null) != null && noOpenBreak(request.resource.data) &&
               hasBeforeAndAfterPhotos(resource.data)))) ||
-        // Clients can only sign off their own job once work is ready; admins mark it Completed
-        (isVerifiedClient() && resource.data.clientEmail == request.auth.token.email &&
+        // Clients can only sign off their own job once work is ready; admins mark it Completed.
+        // updatedBy is who signed; stampClientJob copies it to clientSignedOffBy.
+        (clientOwns(resource.data) && clientCanApprove() &&
           resource.data.status == 'Ready for Signoff' &&
           request.resource.data.clientSignedOff == true &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['clientSignedOff', 'updatedAt', 'updatedBy']) &&
@@ -317,8 +347,7 @@ service cloud.firestore {
 
       match /payments/{paymentId} {
         allow read: if isAdmin() || (
-          isVerifiedClient() &&
-          get(/databases/$(database)/documents/jobs/$(jobId)).data.clientEmail == request.auth.token.email
+          clientCanApprove() && clientOwns(get(/databases/$(database)/documents/jobs/$(jobId)).data)
         );
         allow create: if isAdmin() &&
           request.resource.data.keys().hasOnly(['amount', 'method', 'reference', 'receivedAt', 'recordedAt', 'recordedBy', 'voided']) &&
@@ -346,6 +375,8 @@ service cloud.firestore {
           request.resource.data.authorRole == getUserRole() &&
           getUserRole() in ['client', 'admin', 'adminAssistant'] &&
           request.resource.data.authorName is string &&
+          // Teammates share a thread, so a client can only write under their own name
+          (!isClient() || request.resource.data.authorName in [clientProfile().get('displayName', ''), request.auth.token.email]) &&
           request.resource.data.createdAt == request.time;
         allow update, delete: if false;
       }
@@ -389,7 +420,8 @@ service cloud.firestore {
       return quote.keys().hasOnly([
         'client', 'clientEmail', 'clientPhone', 'location', 'task', 'details', 'lines',
         'serviceFee', 'serviceFeeDescription', 'status', 'validUntil', 'createdAt', 'createdBy',
-        'updatedBy', 'updatedAt', 'sentAt', 'acceptedAt', 'jobId', 'lat', 'lng'
+        'updatedBy', 'updatedAt', 'sentAt', 'acceptedAt', 'jobId', 'lat', 'lng',
+        'companyId', 'companyName'
       ]) &&
         quote.keys().hasAll(['client', 'clientEmail', 'lines', 'serviceFee', 'status', 'validUntil', 'createdBy', 'updatedBy']) &&
         quote.client is string &&
@@ -405,8 +437,7 @@ service cloud.firestore {
 
     match /quotes/{quoteId} {
       allow read: if isAdmin() || isAdminAssistant() || (
-        isVerifiedClient() &&
-        resource.data.clientEmail == request.auth.token.email &&
+        clientCanApprove() && clientOwns(resource.data) &&
         resource.data.status in ['Sent', 'Accepted']
       );
       allow create: if (isAdmin() || isAdminAssistant()) &&
@@ -441,8 +472,7 @@ service cloud.firestore {
 
     match /jobBilling/{jobId} {
       allow read: if isAdmin() || (
-        isVerifiedClient() &&
-        get(/databases/$(database)/documents/jobs/$(jobId)).data.clientEmail == request.auth.token.email
+        clientCanApprove() && clientOwns(get(/databases/$(database)/documents/jobs/$(jobId)).data)
       );
       allow create, update, delete: if isAdmin();
     }
@@ -459,19 +489,20 @@ service cloud.firestore {
 
     match /rescheduleRequests/{requestId} {
       allow read: if isAdmin() || isAdminAssistant() || (
-        isVerifiedClient() && resource.data.clientEmail == request.auth.token.email
+        clientOwns(resource.data)
       );
       // Clients ask for a new time on their own job before the technician is dispatched
       allow create: if isVerifiedClient() &&
-        request.resource.data.keys().hasOnly(['jobId', 'clientEmail', 'note', 'preferredFor', 'status', 'createdAt', 'createdBy']) &&
+        request.resource.data.keys().hasOnly(['jobId', 'clientEmail', 'companyId', 'note', 'preferredFor', 'status', 'createdAt', 'createdBy']) &&
         request.resource.data.keys().hasAll(['jobId', 'clientEmail', 'note', 'status', 'createdAt', 'createdBy']) &&
         request.resource.data.clientEmail == request.auth.token.email &&
         request.resource.data.createdBy == request.auth.token.email &&
+        request.resource.data.get('companyId', '') == clientCompany() &&
         request.resource.data.status == 'Open' &&
         request.resource.data.note is string && request.resource.data.note.size() > 0 && request.resource.data.note.size() <= 500 &&
         (!request.resource.data.keys().hasAny(['preferredFor']) || request.resource.data.preferredFor is timestamp) &&
         request.resource.data.createdAt is timestamp &&
-        get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.clientEmail == request.auth.token.email &&
+        clientOwns(get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data) &&
         get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.status in ['Pending', 'Assigned', 'Dispatched'];
       // Staff resolve an open request once; the client cannot change it
       allow update: if (isAdmin() || isAdminAssistant()) &&

@@ -28,11 +28,13 @@ function quoteAcceptProblem(quote, nowMs) {
   return quoteLinesProblem(quote.lines);
 }
 
+// acceptedBy is the verified email of the person who accepted, who may be a colleague of clientEmail
 function buildQuoteJob(quote, { quoteId, acceptedBy, now }) {
   return {
     job: {
       client: quote.client || '',
       clientEmail: quote.clientEmail,
+      ...(quote.companyId ? { companyId: quote.companyId, companyName: quote.companyName || '' } : {}),
       clientPhone: quote.clientPhone || '',
       location: quote.location || '',
       rawLocation: quote.location || '',

@@ -7,12 +7,14 @@ function checkoutProblem({ job, balanceCents }) {
   return null;
 }
 
-function checkoutSessionParams({ jobId, job, amountCents, appUrl = APP_URL }) {
+// payer is the signed-in person paying: Stripe emails them the receipt, and the recorded payment names them
+function checkoutSessionParams({ jobId, job, amountCents, payer, appUrl = APP_URL }) {
   const description = job.task ? String(job.task).slice(0, 200) : undefined;
+  const metadata = { jobId, paidBy: payer.email, paidByUid: payer.uid };
   return {
     mode: 'payment',
     // payment_method_types is omitted so the methods enabled in the Stripe Dashboard (card, US bank) are offered
-    customer_email: job.clientEmail,
+    customer_email: payer.email,
     client_reference_id: jobId,
     line_items: [{
       quantity: 1,
@@ -22,18 +24,19 @@ function checkoutSessionParams({ jobId, job, amountCents, appUrl = APP_URL }) {
         product_data: { name: `Invoice balance ${jobId}`, ...(description ? { description } : {}) },
       },
     }],
-    metadata: { jobId },
-    payment_intent_data: { metadata: { jobId } },
+    metadata,
+    payment_intent_data: { metadata },
     success_url: `${appUrl}/?payment=success`,
     cancel_url: `${appUrl}/?payment=cancelled`,
   };
 }
 
 // Decides what to do with the Checkout Session last created for a job.
+// An open session someone else started is replaced, so the payment is recorded under the person who makes it.
 // A complete session with no recorded payment is still settling (e.g. a US bank transfer), so no new charge is allowed.
-function checkoutAction(session, { amountCents, paymentRecorded, paymentFailed }) {
+function checkoutAction(session, { amountCents, samePayer, paymentRecorded, paymentFailed }) {
   if (!session) return 'create';
-  if (session.status === 'open') return session.amount_total === amountCents ? 'reuse' : 'expire';
+  if (session.status === 'open') return session.amount_total === amountCents && samePayer ? 'reuse' : 'expire';
   if (session.status === 'complete' && !paymentRecorded && !paymentFailed) return 'block';
   return 'create';
 }
@@ -44,6 +47,7 @@ function paymentFromCheckoutSession(session, paymentMethodType = 'card') {
     method: paymentMethodType === 'us_bank_account' ? 'ach' : 'card',
     reference: session.payment_intent || session.id,
     receivedAt: new Date((session.created || Date.now() / 1000) * 1000),
+    ...(session.metadata?.paidBy ? { paidBy: session.metadata.paidBy, paidByUid: session.metadata.paidByUid || null } : {}),
   };
 }
 

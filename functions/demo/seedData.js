@@ -2,16 +2,19 @@
 // today's jobs and payment reminders always look current. Pure: no Firestore or Storage access.
 // Everything is invented: .example email domains, 555-01xx phone numbers, "(Demo)" company
 // names, all-zero bank details, generated illustrations instead of photos.
-const { PERSONAS } = require('./personas');
+const { PERSONAS, personaProfile } = require('./personas');
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
+const companyOf = ({ companyId, companyName }) => ({ companyId, companyName });
+
 const CLIENTS = Object.freeze({
   example: {
     client: 'Example Compute Co. (Demo)',
     clientEmail: PERSONAS.client.email,
+    ...companyOf(PERSONAS.client),
     clientPhone: '(408) 555-0142',
     location: '2100 Example Pkwy, Santa Clara, CA (fictional)',
     lat: 37.3876,
@@ -20,6 +23,7 @@ const CLIENTS = Object.freeze({
   sample: {
     client: 'Sample Ridge Labs (Demo)',
     clientEmail: PERSONAS.clientSample.email,
+    ...companyOf(PERSONAS.clientSample),
     clientPhone: '(669) 555-0117',
     location: '450 Sample Ridge Dr, San Jose, CA (fictional)',
     lat: 37.3702,
@@ -245,8 +249,8 @@ function buildThread(nowMs, entries) {
 
 function buildQuotes(nowMs) {
   const base = (clientKey, extra) => {
-    const { client, clientEmail, clientPhone, location, lat, lng } = CLIENTS[clientKey];
-    return { client, clientEmail, clientPhone, location, lat, lng, createdBy: PERSONAS.adminAssistant.email, updatedBy: PERSONAS.adminAssistant.email, ...extra };
+    const { client, clientEmail, clientPhone, location, lat, lng, companyId, companyName } = CLIENTS[clientKey];
+    return { client, clientEmail, clientPhone, location, lat, lng, ...(companyId ? { companyId, companyName } : {}), createdBy: PERSONAS.adminAssistant.email, updatedBy: PERSONAS.adminAssistant.email, ...extra };
   };
   return [
     { id: 'demo-quote-01', data: base('placeholder', {
@@ -289,9 +293,9 @@ function buildContracts(nowMs) {
 function buildRescheduleRequests(nowMs) {
   return [
     // Open: an admin can approve or decline it live.
-    { id: 'demo-reschedule-01', data: { jobId: 'demo-job-03', clientEmail: CLIENTS.example.clientEmail, note: 'Could we move this to Thursday morning? Our change window moved.', preferredFor: at(nowMs, 3 * DAY), status: 'Open', createdAt: at(nowMs, -2 * HOUR), createdBy: CLIENTS.example.clientEmail } },
-    { id: 'demo-reschedule-02', data: { jobId: 'demo-job-14', clientEmail: CLIENTS.sample.clientEmail, note: 'Please start one hour later so our escort is available.', preferredFor: at(nowMs, 2 * DAY + 3 * HOUR), status: 'Approved', createdAt: at(nowMs, -2 * DAY), createdBy: CLIENTS.sample.clientEmail, resolvedAt: at(nowMs, -2 * DAY + 2 * HOUR), resolvedBy: PERSONAS.adminAssistant.email } },
-    { id: 'demo-reschedule-03', data: { jobId: 'demo-job-01', clientEmail: CLIENTS.sample.clientEmail, note: 'Can this happen over the weekend instead?', status: 'Declined', createdAt: at(nowMs, -2 * HOUR - 30 * MIN), createdBy: CLIENTS.sample.clientEmail, resolvedAt: at(nowMs, -2 * HOUR), resolvedBy: PERSONAS.admin.email } },
+    { id: 'demo-reschedule-01', data: { jobId: 'demo-job-03', ...companyOf(CLIENTS.example), clientEmail: CLIENTS.example.clientEmail, note: 'Could we move this to Thursday morning? Our change window moved.', preferredFor: at(nowMs, 3 * DAY), status: 'Open', createdAt: at(nowMs, -2 * HOUR), createdBy: CLIENTS.example.clientEmail } },
+    { id: 'demo-reschedule-02', data: { jobId: 'demo-job-14', ...companyOf(CLIENTS.sample), clientEmail: CLIENTS.sample.clientEmail, note: 'Please start one hour later so our escort is available.', preferredFor: at(nowMs, 2 * DAY + 3 * HOUR), status: 'Approved', createdAt: at(nowMs, -2 * DAY), createdBy: CLIENTS.sample.clientEmail, resolvedAt: at(nowMs, -2 * DAY + 2 * HOUR), resolvedBy: PERSONAS.adminAssistant.email } },
+    { id: 'demo-reschedule-03', data: { jobId: 'demo-job-01', ...companyOf(CLIENTS.sample), clientEmail: CLIENTS.sample.clientEmail, note: 'Can this happen over the weekend instead?', status: 'Declined', createdAt: at(nowMs, -2 * HOUR - 30 * MIN), createdBy: CLIENTS.sample.clientEmail, resolvedAt: at(nowMs, -2 * HOUR), resolvedBy: PERSONAS.admin.email } },
   ];
 }
 
@@ -363,9 +367,10 @@ function buildDemoData(nowMs = Date.now()) {
     if (entry.clientMessages.length) Object.assign(entry.data, { lastClientMessageAt: last(entry.clientMessages).createdAt, lastClientMessageBy: last(entry.clientMessages).authorEmail });
   }
 
-  const users = Object.values(PERSONAS).map(({ uid, email, displayName, role }) => ({
-    uid,
-    data: { uid, email, displayName, role, mustChangePassword: false, demoPersona: true },
+  const users = Object.values(PERSONAS).map((persona) => ({ uid: persona.uid, data: personaProfile(persona) }));
+  const companies = Object.values(PERSONAS).filter((persona) => persona.companyId).map(({ companyId, companyName }) => ({
+    id: companyId,
+    data: { name: companyName, nameKey: companyName.toLowerCase(), createdBy: PERSONAS.admin.email, createdAt: at(nowMs, -90 * DAY) },
   }));
 
   // Same rule as syncTechAvailability: busy while en route or on site without a check-out.
@@ -406,6 +411,7 @@ function buildDemoData(nowMs = Date.now()) {
 
   return {
     users,
+    companies,
     technicians,
     jobs,
     parts,

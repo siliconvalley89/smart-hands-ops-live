@@ -6,7 +6,7 @@ The deploy workflows are keyless: GitHub's OIDC token is exchanged for a deploy 
 |---|---|---|---|
 | `pr-checks.yml` | Every pull request into `main` (required check); also called by both deploy workflows | none | nothing |
 | `deploy-demo.yml` | Every push to `main` (and manual) | `demo` | `hosting:demo,functions,firestore,storage` to `sv-smart-aide-demo` |
-| `deploy-production.yml` | Manual only, from `main`, typing `deploy production` | `production` (required reviewers) | `functions,firestore:rules,hosting:prod` (or hosting / functions only) to `smart-hands-live` |
+| `deploy-production.yml` | Manual only, from `main`, typing `deploy production` | `production` (required reviewers) | `functions,firestore:rules,firestore:indexes,hosting:prod` (or hosting / functions only) to `smart-hands-live` |
 
 Both deploy jobs run the full PR checks first, rebuild the bundle, run the bundle-isolation check on exactly what they deploy, check that their settings point at the right project, and finish with a smoke test.
 

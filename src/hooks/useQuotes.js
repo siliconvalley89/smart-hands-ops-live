@@ -2,15 +2,16 @@ import { useEffect, useState } from 'react';
 import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
 
-export default function useQuotes({ staff = false, clientEmail = '' }) {
+export default function useQuotes({ staff = false, scope = null }) {
   const [quotes, setQuotes] = useState([]);
+  const { field, value } = scope || {};
 
   useEffect(() => {
-    if (!staff && !clientEmail) return () => {};
+    if (!staff && !value) return () => {};
     const quotesRef = collection(db, 'quotes');
     const q = staff
       ? query(quotesRef, orderBy('createdAt', 'desc'))
-      : query(quotesRef, where('clientEmail', '==', clientEmail), where('status', 'in', ['Sent', 'Accepted']));
+      : query(quotesRef, where(field, '==', value), where('status', 'in', ['Sent', 'Accepted']));
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => setQuotes(snapshot.docs.map((docItem) => ({ id: docItem.id, ...docItem.data() }))),
@@ -20,7 +21,7 @@ export default function useQuotes({ staff = false, clientEmail = '' }) {
       unsubscribe();
       setQuotes([]);
     };
-  }, [staff, clientEmail]);
+  }, [staff, field, value]);
 
   return quotes;
 }

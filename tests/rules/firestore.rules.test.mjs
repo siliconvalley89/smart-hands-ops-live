@@ -1,4 +1,5 @@
 import { after, before, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import {
@@ -23,10 +24,19 @@ const SENIOR = 'senior@test.dev';
 const CLIENT = 'client@test.dev';
 const OTHER_CLIENT = 'other-client@test.dev';
 const OTHER_TECH = 'other-tech@test.dev';
+const MANAGER = 'manager@acme.dev';
+const MEMBER = 'member@acme.dev';
+const OUTSIDER = 'manager@globex.dev';
 
 const SEED = [
   ['users/admin-uid', { uid: 'admin-uid', email: ADMIN, role: 'admin' }],
   ['users/tech-uid', { uid: 'tech-uid', email: TECH, role: 'tech' }],
+  ['users/client-uid', { uid: 'client-uid', email: CLIENT, role: 'client', displayName: 'Acme' }],
+  ['users/other-client-uid', { uid: 'other-client-uid', email: OTHER_CLIENT, role: 'client', displayName: 'Other' }],
+  ['users/manager-uid', { uid: 'manager-uid', email: MANAGER, role: 'client', displayName: 'Mia Manager', companyId: 'acme', companyAccess: 'manager' }],
+  ['users/member-uid', { uid: 'member-uid', email: MEMBER, role: 'client', displayName: 'Max Member', companyId: 'acme', companyAccess: 'member' }],
+  ['users/outsider-uid', { uid: 'outsider-uid', email: OUTSIDER, role: 'client', displayName: 'Gil', companyId: 'globex', companyAccess: 'manager' }],
+  ['companies/acme', { name: 'Acme', nameKey: 'acme' }],
   ['technicians/tech-uid', { uid: 'tech-uid', email: TECH, name: 'Tia', profilePhotoUrl: '' }],
   ['jobs/job-open', {
     client: 'Acme', clientEmail: CLIENT, assignedTechEmail: TECH, status: 'Assigned',
@@ -130,6 +140,9 @@ const as = {
   client: () => verified('client-uid', 'client', CLIENT),
   unverifiedClient: () => unverified('client-uid', 'client', CLIENT),
   otherClient: () => verified('other-client-uid', 'client', OTHER_CLIENT),
+  manager: () => verified('manager-uid', 'client', MANAGER),
+  member: () => verified('member-uid', 'client', MEMBER),
+  outsider: () => verified('outsider-uid', 'client', OUTSIDER),
   noRole: () => testEnv.authenticatedContext('nobody-uid', { email: 'nobody@test.dev', email_verified: true }).firestore(),
   anon: () => testEnv.unauthenticatedContext().firestore(),
 };
@@ -986,6 +999,8 @@ describe('client job chat', () => {
   it('a post must come from the signed-in author in their own role', async () => {
     await assertFails(addDoc(chat(as.client()), newChat({ authorRole: 'admin' })));
     await assertFails(addDoc(chat(as.client()), newChat({ authorEmail: ADMIN })));
+    await assertFails(addDoc(chat(as.client()), newChat({ authorName: 'Someone Else' })));
+    await assertSucceeds(addDoc(chat(as.client()), newChat({ authorName: CLIENT })));
   });
 
   it('a customer records a read marker for their own job only', async () => {
@@ -1089,5 +1104,128 @@ describe('demo outbox', () => {
     await assertFails(setDoc(doc(as.client(), 'demoOutbox/forged'), entry));
     await assertFails(updateDoc(doc(as.client(), 'demoOutbox/o-client'), { summary: 'changed' }));
     await assertFails(deleteDoc(doc(as.admin(), 'demoOutbox/o-client')));
+  });
+});
+
+describe('client companies', () => {
+  // Everything here was requested by the manager, except what another company owns.
+  const own = { clientEmail: MANAGER, companyId: 'acme', companyName: 'Acme', billingMigrated: true, invoiceSent: false, clientSignedOff: false };
+  beforeEach(() => testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    const docs = {
+      'jobs/co-open': { ...own, status: 'Assigned' },
+      'jobs/co-ready': { ...own, status: 'Ready for Signoff' },
+      'jobs/co-done': { ...own, status: 'Completed', invoiceSent: true },
+      'jobs/co-other': { ...own, companyId: 'globex', clientEmail: OUTSIDER, status: 'Assigned' },
+      // Under the member's email but owned by another company
+      'jobs/co-moved': { ...own, companyId: 'globex', clientEmail: MEMBER, status: 'Assigned' },
+      'jobs/co-done/payments/p1': { amount: 10, method: 'card', voided: false },
+      'jobBilling/co-done': { serviceFee: 100 },
+      'quotes/co-quote': { clientEmail: MANAGER, companyId: 'acme', status: 'Sent' },
+      'rescheduleRequests/co-req': { jobId: 'co-open', clientEmail: MANAGER, companyId: 'acme', status: 'Open' },
+    };
+    for (const [path, data] of Object.entries(docs)) await setDoc(doc(db, path), data);
+  }));
+  const companyJobs = (ctx, companyId, ...more) => getDocs(query(collection(ctx, 'jobs'), where('companyId', '==', companyId), ...more));
+  const signOff = (by) => ({ clientSignedOff: true, updatedBy: by, updatedAt: new Date() });
+
+  it('everyone at the company lists and opens its jobs', async () => {
+    for (const ctx of [as.manager(), as.member()]) {
+      const snap = await assertSucceeds(companyJobs(ctx, 'acme', where('status', '!=', 'Completed')));
+      assert.deepEqual(snap.docs.map((d) => d.id).sort(), ['co-open', 'co-ready']);
+      await assertSucceeds(companyJobs(ctx, 'acme', where('status', '==', 'Completed')));
+      await assertSucceeds(getDoc(doc(ctx, 'jobs/co-open')));
+      await assertSucceeds(getDocs(collection(ctx, 'jobs/co-open/photos')));
+      await assertSucceeds(getDocs(collection(ctx, 'jobs/co-open/consumables')));
+      await assertSucceeds(getDocs(collection(ctx, 'jobs/co-open/clientMessages')));
+    }
+  });
+
+  it('other companies and clients without a company see none of it', async () => {
+    for (const ctx of [as.outsider(), as.client()]) {
+      await assertFails(companyJobs(ctx, 'acme'));
+      await assertFails(getDoc(doc(ctx, 'jobs/co-open')));
+      await assertFails(getDocs(collection(ctx, 'jobs/co-open/clientMessages')));
+      await assertFails(getDoc(doc(ctx, 'quotes/co-quote')));
+      await assertFails(getDoc(doc(ctx, 'jobBilling/co-done')));
+      await assertFails(updateDoc(doc(ctx, 'jobs/co-ready'), signOff(OUTSIDER)));
+    }
+    await assertFails(getDoc(doc(as.member(), 'jobs/co-other')));
+    await assertFails(getDoc(doc(as.member(), 'jobs/co-moved')));
+  });
+
+  it('an unverified email gets nothing', async () => {
+    await assertFails(getDoc(doc(unverified('member-uid', 'client', MEMBER), 'jobs/co-open')));
+  });
+
+  it('removing someone from the company applies to their current sign-in', async () => {
+    const ctx = as.member();
+    await assertSucceeds(getDoc(doc(ctx, 'jobs/co-open')));
+    await testEnv.withSecurityRulesDisabled((context) => setDoc(doc(context.firestore(), 'users/member-uid'), { email: MEMBER, role: 'client' }));
+    await assertFails(getDoc(doc(ctx, 'jobs/co-ready')));
+  });
+
+  it('managers see quotes, billing and payments; team members do not', async () => {
+    const sent = (ctx) => getDocs(query(collection(ctx, 'quotes'), where('companyId', '==', 'acme'), where('status', 'in', ['Sent', 'Accepted'])));
+    await assertSucceeds(sent(as.manager()));
+    await assertSucceeds(getDoc(doc(as.manager(), 'jobBilling/co-done')));
+    await assertSucceeds(getDocs(collection(as.manager(), 'jobs/co-done/payments')));
+    await assertFails(sent(as.member()));
+    await assertFails(getDoc(doc(as.member(), 'quotes/co-quote')));
+    await assertFails(getDoc(doc(as.member(), 'jobBilling/co-done')));
+    await assertFails(getDocs(collection(as.member(), 'jobs/co-done/payments')));
+  });
+
+  it('managers sign off under their own name only; team members cannot', async () => {
+    await assertFails(updateDoc(doc(as.member(), 'jobs/co-ready'), signOff(MEMBER)));
+    await assertFails(updateDoc(doc(as.manager(), 'jobs/co-ready'), signOff(MEMBER)));
+    await assertFails(updateDoc(doc(as.manager(), 'jobs/co-ready'), { ...signOff(MANAGER), clientSignedOffBy: MEMBER }));
+    await assertSucceeds(updateDoc(doc(as.manager(), 'jobs/co-ready'), signOff(MANAGER)));
+  });
+
+  it('a member requests work under their own email, for their own company', async () => {
+    const request = (overrides) => newJob({ createdByRole: 'client', clientEmail: MEMBER, updatedBy: MEMBER, companyId: 'acme', ...overrides });
+    await assertSucceeds(setDoc(doc(as.member(), 'jobs/co-new'), request()));
+    await assertFails(setDoc(doc(as.member(), 'jobs/co-new-2'), request({ companyId: 'globex' })));
+    await assertFails(setDoc(doc(as.member(), 'jobs/co-new-3'), request({ clientEmail: MANAGER })));
+    await assertFails(setDoc(doc(as.member(), 'jobs/co-new-4'), request({ updatedBy: MANAGER })));
+  });
+
+  it('a member asks for a new time on a colleague\'s job, and the company sees the request', async () => {
+    const request = (overrides) => ({
+      jobId: 'co-open', clientEmail: MEMBER, companyId: 'acme', note: 'Friday please', status: 'Open', createdAt: new Date(), createdBy: MEMBER, ...overrides,
+    });
+    await assertSucceeds(setDoc(doc(as.member(), 'rescheduleRequests/co-new'), request()));
+    await assertFails(setDoc(doc(as.member(), 'rescheduleRequests/co-new-2'), request({ createdBy: MANAGER })));
+    await assertFails(setDoc(doc(as.member(), 'rescheduleRequests/co-new-3'), request({ companyId: 'globex' })));
+    await assertFails(setDoc(doc(as.member(), 'rescheduleRequests/co-new-4'), request({ jobId: 'co-other' })));
+    const forJob = (ctx) => getDocs(query(collection(ctx, 'rescheduleRequests'), where('companyId', '==', 'acme'), where('jobId', '==', 'co-open')));
+    await assertSucceeds(forJob(as.manager()));
+    await assertFails(forJob(as.outsider()));
+  });
+
+  it('messages carry the writer\'s own name', async () => {
+    const message = (overrides) => ({ text: 'Hi', authorEmail: MEMBER, authorName: 'Max Member', authorRole: 'client', createdAt: serverTimestamp(), ...overrides });
+    const thread = collection(as.member(), 'jobs/co-open/clientMessages');
+    await assertSucceeds(addDoc(thread, message()));
+    await assertFails(addDoc(thread, message({ authorName: 'Mia Manager' })));
+    await assertFails(addDoc(thread, message({ authorEmail: MANAGER })));
+  });
+
+  it('clients cannot change their own company or access, or write company records', async () => {
+    await assertFails(updateDoc(doc(as.member(), 'users/member-uid'), { companyAccess: 'manager' }));
+    await assertFails(updateDoc(doc(as.member(), 'users/member-uid'), { companyId: 'globex' }));
+    await assertFails(setDoc(doc(as.manager(), 'companies/mine'), { name: 'Mine' }));
+    await assertFails(getDocs(collection(as.manager(), 'companies')));
+    await assertFails(setDoc(doc(as.admin(), 'companies/mine'), { name: 'Mine' }));
+    await assertSucceeds(getDocs(collection(as.admin(), 'companies')));
+  });
+
+  it('staff can keep editing a draft quote after the company is stamped on it', async () => {
+    await testEnv.withSecurityRulesDisabled((context) => setDoc(doc(context.firestore(), 'quotes/co-draft'), {
+      client: 'Acme', clientEmail: MANAGER, lines: [{ description: 'x', qty: 1, unitPrice: 1 }], serviceFee: 0, status: 'Draft',
+      validUntil: new Date(Date.now() + 86400000), createdBy: ASSISTANT, updatedBy: ASSISTANT, companyId: 'acme', companyName: 'Acme',
+    }));
+    await assertSucceeds(updateDoc(doc(as.assistant(), 'quotes/co-draft'), { serviceFee: 5, updatedBy: ASSISTANT }));
   });
 });

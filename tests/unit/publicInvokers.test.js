@@ -22,6 +22,7 @@ const ON_CALL = [
   'lookupAssetHistory',
   'resendInvoiceEmail',
   'resetDemoData', // demo project only: admin role
+  'setClientCompany', // admin role
 ];
 
 describe('HTTP and callable function invokers', () => {

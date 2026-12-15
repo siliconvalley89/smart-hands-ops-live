@@ -12,14 +12,21 @@ const CLIENT = 'client@test.dev';
 const OTHER_CLIENT = 'other-client@test.dev';
 
 const JOB_FIELDS = { client: 'Acme', clientEmail: CLIENT, assignedTechEmail: TECH, status: 'Assigned', billingMigrated: true, invoiceSent: false };
+const USERS = {
+  'client-uid': {},
+  'manager-uid': { companyId: 'acme', companyAccess: 'manager' },
+  'member-uid': { companyId: 'acme', companyAccess: 'member' },
+  'outsider-uid': { companyId: 'globex', companyAccess: 'manager' },
+};
 const JOBS = {
+  'job-company': { ...JOB_FIELDS, clientEmail: 'manager@acme.dev', companyId: 'acme' },
   'job-open': JOB_FIELDS,
   'job-invoiced': { ...JOB_FIELDS, invoiceSent: true },
   'job-done': { ...JOB_FIELDS, status: 'Completed', invoiceSent: true },
   'job-legacy': { ...JOB_FIELDS, billingMigrated: false },
 };
 
-const FILE_PATHS = ['jobs/job-open/seed.jpg', 'jobs/job-done/seed.jpg', 'jobs/job-legacy/seed.jpg'];
+const FILE_PATHS = ['jobs/job-company/seed.jpg', 'jobs/job-open/seed.jpg', 'jobs/job-done/seed.jpg', 'jobs/job-legacy/seed.jpg'];
 const bytes = (size = 16) => new Uint8Array(size);
 
 let testEnv;
@@ -53,6 +60,9 @@ beforeEach(async () => {
     for (const [id, data] of Object.entries(JOBS)) {
       await setDoc(doc(db, 'jobs', id), data);
     }
+    for (const [id, data] of Object.entries(USERS)) {
+      await setDoc(doc(db, 'users', id), { role: 'client', ...data });
+    }
     for (const path of FILE_PATHS) {
       await uploadBytes(ref(ctx.storage(), path), bytes());
     }
@@ -61,6 +71,20 @@ beforeEach(async () => {
 
 const staff = (role, email, verified = true) => testEnv.authenticatedContext(`${role}-uid`, {
   role, email, email_verified: verified,
+});
+
+describe('job media within a client company', () => {
+  const read = (uid, verified = true) => getBytes(ref(testEnv.authenticatedContext(uid, {
+    role: 'client', email: `${uid}@acme.dev`, email_verified: verified,
+  }).storage(), 'jobs/job-company/seed.jpg'));
+
+  it('everyone at the company can read it, and nobody else', async () => {
+    await assertSucceeds(read('manager-uid'));
+    await assertSucceeds(read('member-uid'));
+    await assertFails(read('member-uid', false));
+    await assertFails(read('outsider-uid'));
+    await assertFails(read('client-uid'));
+  });
 });
 
 describe('job media uploads', () => {

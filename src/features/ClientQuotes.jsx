@@ -29,8 +29,8 @@ function AcceptedJobStatus({ jobId }) {
   );
 }
 
-export default function ClientQuotes({ clientEmail }) {
-  const quotes = useQuotes({ clientEmail });
+export default function ClientQuotes({ scope }) {
+  const quotes = useQuotes({ scope });
   const [busyId, setBusyId] = useState('');
   const [message, setMessage] = useState('');
 
@@ -64,6 +64,7 @@ export default function ClientQuotes({ clientEmail }) {
                 <p className="text-sm text-slate-400">
                   Total {money(quoteTotal(quote.lines, quote.serviceFee))} · Valid until {formatDate(quote.validUntil)}
                 </p>
+                {quote.acceptedBy && <p className="text-xs text-slate-500">Accepted by {quote.acceptedByName || quote.acceptedBy}</p>}
               </div>
               {canAcceptQuote(quote) && (
                 <button

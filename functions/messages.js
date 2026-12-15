@@ -10,6 +10,8 @@ function messagePushTarget(message, job) {
 
 function clientMessageRecipient(message, job) {
   if (message.authorRole === 'client') return { roles: STAFF_AUTHOR_ROLES };
+  // Everyone at the client's company shares the thread
+  if (job.companyId) return { companyId: job.companyId };
   return job.clientEmail ? { email: job.clientEmail } : null;
 }
 

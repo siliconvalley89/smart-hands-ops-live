@@ -3,12 +3,16 @@ import { collection, onSnapshot, doc, getCountFromServer, query, orderBy, limit,
 import { db } from '../firebase';
 import { isFieldRole } from '../lib/roles';
 import { signedInEmail } from '../lib/emails';
+import { canSeeBilling, clientScope } from '../lib/clientAccess';
 import { billingErrorShowsBanner, isAccessLost } from '../lib/listenerErrors';
 
 const scopedCompletedConstraints = (profile, firebaseUser) => {
   const email = signedInEmail(profile, firebaseUser);
   if (isFieldRole(profile?.role)) return [where('assignedTechEmail', '==', email), where('billingMigrated', '==', true), where('status', '==', 'Completed')];
-  if (profile?.role === 'client') return [where('clientEmail', '==', email), where('status', '==', 'Completed')];
+  if (profile?.role === 'client') {
+    const scope = clientScope(profile, firebaseUser);
+    return [where(scope.field, '==', scope.value), where('status', '==', 'Completed')];
+  }
   return [where('status', '==', 'Completed')];
 };
 
@@ -27,6 +31,8 @@ export default function useJobs({ profile, firebaseUser, showCompletedJobsPanel,
   // (including a demo persona switch), so nothing carries over between accounts.
   const userUid = firebaseUser?.uid || null;
   const userEmail = signedInEmail(profile, firebaseUser);
+  const { field: scopeField, value: scopeValue } = clientScope(profile, firebaseUser);
+  const hasBilling = canSeeBilling(profile);
   const [dataUid, setDataUid] = useState(userUid);
   if (dataUid !== userUid) {
     setDataUid(userUid);
@@ -50,7 +56,7 @@ export default function useJobs({ profile, firebaseUser, showCompletedJobsPanel,
     } else if (isFieldRole(profile.role)) {
       jobsQuery = query(collection(db, 'jobs'), where('assignedTechEmail', '==', userEmail), where('billingMigrated', '==', true), where('status', '!=', 'Completed'));
     } else {
-      jobsQuery = query(collection(db, 'jobs'), where('clientEmail', '==', userEmail), where('status', '!=', 'Completed'));
+      jobsQuery = query(collection(db, 'jobs'), where(scopeField, '==', scopeValue), where('status', '!=', 'Completed'));
     }
 
     const unsubscribe = onSnapshot(
@@ -81,7 +87,7 @@ export default function useJobs({ profile, firebaseUser, showCompletedJobsPanel,
       unsubscribe();
       setLoading(true);
     };
-  }, [profile?.role, userEmail]);
+  }, [profile?.role, userEmail, scopeField, scopeValue]);
 
   // Closed-jobs total via a cheap server-side count; refreshed whenever the open set changes size
   useEffect(() => {
@@ -130,7 +136,6 @@ export default function useJobs({ profile, firebaseUser, showCompletedJobsPanel,
     const jobIds = detailJobIdsKey ? detailJobIdsKey.split('|') : [];
     const subscriptions = [];
     const markLoaded = (jobId, kind) => setDetailStatus((prev) => ({ ...prev, [jobId]: { ...prev[jobId], [kind]: true } }));
-    const hasBilling = profile.role === 'admin' || profile.role === 'client';
 
     jobIds.forEach((jobId) => {
       subscriptions.push(onSnapshot(
@@ -200,9 +205,9 @@ export default function useJobs({ profile, firebaseUser, showCompletedJobsPanel,
     return () => {
       subscriptions.forEach((unsubscribe) => unsubscribe());
     };
-  }, [detailJobIdsKey, profile?.role, setAppError]);
+  }, [detailJobIdsKey, profile?.role, hasBilling, setAppError]);
 
-  const requiredDetails = profile?.role === 'admin' || profile?.role === 'client' ? ['consumables', 'billing', 'payments'] : ['consumables'];
+  const requiredDetails = hasBilling ? ['consumables', 'billing', 'payments'] : ['consumables'];
   const detailsReady = Object.fromEntries(detailJobIds.map((jobId) => [jobId, requiredDetails.every((kind) => detailStatus[jobId]?.[kind])]));
 
   const hasRole = Boolean(profile?.role);

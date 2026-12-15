@@ -112,6 +112,7 @@ export default function RescheduleRequests({ activeJobs, jobs, askConfirm, setAp
               </div>
               <div className="text-right text-sm text-slate-400">
                 <div>Requested {formatDate(request.createdAt)}</div>
+                {request.createdBy && <div>By {request.createdBy}</div>}
                 <div>Preferred: {request.preferredFor ? formatDate(request.preferredFor) : 'No preference given'}</div>
               </div>
             </div>
