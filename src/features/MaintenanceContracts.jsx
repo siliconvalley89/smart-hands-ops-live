@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { addDoc, collection, deleteDoc, doc, onSnapshot, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
+import { normalizeEmail } from '../lib/emails';
 import { geocodeAddress } from '../lib/geocode';
 import { formatPacificDate, pacificInputToMillis } from '../lib/pacificTime';
 
@@ -52,7 +53,7 @@ export default function MaintenanceContracts({ recordedBy }) {
       }
       await addDoc(collection(db, 'maintenanceContracts'), {
         client: form.client.trim(),
-        clientEmail: form.clientEmail.trim().toLowerCase(),
+        clientEmail: normalizeEmail(form.clientEmail),
         clientPhone: form.clientPhone.trim(),
         location: geo.displayName,
         rawLocation: form.location.trim(),

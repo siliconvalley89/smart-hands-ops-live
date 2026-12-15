@@ -25,6 +25,11 @@ describe('parseStaffAccount', () => {
     expect(account).toMatchObject({ email: 'tech@example.com', name: 'Ada Tech', role: 'tech', lat: 37.33, lng: -121.88 });
   });
 
+  it('saves the email in lowercase, as Firebase Auth does', () => {
+    const { account } = parseStaffAccount({ email: ' Jane.Doe@Acme.COM ', password: 'secret1', name: 'Jane', role: 'client' });
+    expect(account.email).toBe('jane.doe@acme.com');
+  });
+
   it('accepts a client without a base location', () => {
     const { account, error } = parseStaffAccount({ email: 'c@example.com', password: 'secret1', name: 'Cli', role: 'client' });
     expect(error).toBeUndefined();

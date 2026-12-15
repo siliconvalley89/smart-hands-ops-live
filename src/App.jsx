@@ -17,6 +17,7 @@ import { isJobDispatched, isJobAssigned, isJobMovable, findTechConflict, conflic
 import { addPacificDays, formatPacific, pacificDayOf, pacificInputToMillis, pacificMinuteMs } from './lib/pacificTime';
 import { calculateDistanceMiles } from './lib/geo';
 import { geocodeAddress } from './lib/geocode';
+import { normalizeEmail, signedInEmail } from './lib/emails';
 import { smsConsentRecord } from './lib/smsConsent';
 import { MAX_ATTACHMENT_BYTES, ATTACHMENT_ACCEPT, PHOTO_MAX_DIMENSION, PHOTO_JPEG_QUALITY, downloadPhotoFile, fileToSquareDataUrl, compressPhotoForUpload } from './lib/media';
 import { prepareBadge, generateBadgePdf } from './lib/badge';
@@ -286,8 +287,8 @@ function App() {
     setRequestSuccess('');
 
     const resolvedClientEmail = profile?.role === 'client'
-      ? (profile.email || firebaseUser?.email || '')
-      : requestForm.email;
+      ? signedInEmail(profile, firebaseUser)
+      : normalizeEmail(requestForm.email);
     const resolvedClientName = profile?.role === 'client'
       ? (profile.displayName || requestForm.name)
       : requestForm.name;
@@ -557,7 +558,7 @@ function App() {
         await setDoc(doc(db, 'technicians', userItem.id), {
           uid: userItem.uid || userItem.id,
           name: userItem.displayName || userItem.email,
-          email: userItem.email,
+          email: normalizeEmail(userItem.email),
           phone: '',
           location: '',
           rawLocation: '',
@@ -897,7 +898,8 @@ function App() {
     const edits = jobEdits[job.id];
     if (!edits || Object.keys(edits).length === 0) { setEditingJobId(null); return; }
     try {
-      await updateDoc(doc(db, 'jobs', job.id), { ...edits, updatedAt: new Date(), updatedBy: firebaseUser?.email });
+      const changes = 'clientEmail' in edits ? { ...edits, clientEmail: normalizeEmail(edits.clientEmail) } : edits;
+      await updateDoc(doc(db, 'jobs', job.id), { ...changes, updatedAt: new Date(), updatedBy: firebaseUser?.email });
       setEditingJobId(null);
       setJobEdits((prev) => { const next = { ...prev }; delete next[job.id]; return next; });
     } catch (error) {
@@ -1056,8 +1058,8 @@ function App() {
     ? canStaffManage
       ? jobsWithPrivateData
       : isFieldRole(profile.role)
-        ? jobsWithPrivateData.filter((job) => job.assignedTechEmail === (profile.email || firebaseUser?.email))
-        : jobsWithPrivateData.filter((job) => job.clientEmail === (profile.email || firebaseUser?.email))
+        ? jobsWithPrivateData.filter((job) => job.assignedTechEmail === signedInEmail(profile, firebaseUser))
+        : jobsWithPrivateData.filter((job) => job.clientEmail === signedInEmail(profile, firebaseUser))
     : [];
 
   const canViewInvoice = profile?.role === 'admin' || profile?.role === 'client';

@@ -3,6 +3,7 @@ import { addDoc, collection, deleteDoc, doc, updateDoc } from 'firebase/firestor
 import { db } from '../firebase';
 import useQuotes from '../hooks/useQuotes';
 import { isQuoteExpired, quoteTotal } from '../lib/quotes';
+import { normalizeEmail } from '../lib/emails';
 import { geocodeAddress } from '../lib/geocode';
 import { toDateInput, nextPacificDayStart } from '../lib/timesheets';
 import { addPacificDays, formatPacificDate, pacificDayKey, pacificDayOf } from '../lib/pacificTime';
@@ -59,7 +60,7 @@ const validateQuote = (form) => {
 
 const toPayload = (form) => ({
   client: form.client.trim(),
-  clientEmail: form.clientEmail.trim(),
+  clientEmail: normalizeEmail(form.clientEmail),
   clientPhone: form.clientPhone.trim(),
   location: form.location.trim(),
   task: form.task.trim(),
