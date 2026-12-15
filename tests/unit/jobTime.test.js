@@ -99,19 +99,30 @@ describe('formatSchedule', () => {
 describe('getDayPlacement', () => {
   const day = { year: 2026, month: 10, day: 19 };
 
-  it('places a window within board hours by minutes from the board start', () => {
+  it('places a window by minutes from midnight', () => {
     const window = { start: pt(2026, 10, 19, 10).getTime(), end: pt(2026, 10, 19, 12).getTime() };
-    expect(getDayPlacement(window, day)).toEqual({ top: 240, height: 120 });
+    expect(getDayPlacement(window, day)).toEqual({ top: 600, height: 120 });
   });
 
-  it('clips a window to the visible board hours', () => {
-    const window = { start: pt(2026, 10, 19, 5).getTime(), end: pt(2026, 10, 19, 7).getTime() };
-    expect(getDayPlacement(window, day)).toEqual({ top: 0, height: 60 });
+  it('places overnight hours on the board', () => {
+    const window = { start: pt(2026, 10, 19, 0).getTime(), end: pt(2026, 10, 19, 2).getTime() };
+    expect(getDayPlacement(window, day)).toEqual({ top: 0, height: 120 });
   });
 
-  it('returns null for a window outside board hours', () => {
+  it('clips a window that crosses midnight to each day', () => {
     const window = { start: pt(2026, 10, 19, 23).getTime(), end: pt(2026, 10, 20, 1).getTime() };
+    expect(getDayPlacement(window, day)).toEqual({ top: 1380, height: 60 });
+    expect(getDayPlacement(window, { year: 2026, month: 10, day: 20 })).toEqual({ top: 0, height: 60 });
+  });
+
+  it('returns null for a window on another day', () => {
+    const window = { start: pt(2026, 10, 20, 1).getTime(), end: pt(2026, 10, 20, 3).getTime() };
     expect(getDayPlacement(window, day)).toBeNull();
+  });
+
+  it('keeps wall-clock positions on a daylight-saving day', () => {
+    const window = { start: pt(2026, 3, 8, 10).getTime(), end: pt(2026, 3, 8, 12).getTime() };
+    expect(getDayPlacement(window, { year: 2026, month: 3, day: 8 })).toEqual({ top: 600, height: 120 });
   });
 });
 

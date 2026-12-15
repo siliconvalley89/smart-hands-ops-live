@@ -22,11 +22,14 @@ import {
   pacificWeekDays,
 } from '../lib/pacificTime';
 
-const PX_PER_MINUTE = 1;
+const PX_PER_MINUTE = 0.5;
 const GRID_HEIGHT = (BOARD_END_MINUTE - BOARD_START_MINUTE) * PX_PER_MINUTE;
 const HOUR_LINES = `repeating-linear-gradient(to bottom, transparent 0, transparent ${60 * PX_PER_MINUTE - 1}px, rgba(148,163,184,0.15) ${60 * PX_PER_MINUTE}px)`;
 const UNASSIGNED = '__unassigned__';
 const MIN_BLOCK_PX = 24;
+const GRID_COLUMNS = '140px 40px repeat(7, minmax(130px, 1fr))';
+const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+const hourLabel = (hour) => `${hour % 12 || 12}${hour < 12 ? 'a' : 'p'}`;
 
 const timeLabel = (ms) => formatPacific(ms, { hour: 'numeric', minute: '2-digit' });
 const dayLabel = (day) => formatPacificDay(day, { weekday: 'short', month: 'numeric', day: 'numeric' });
@@ -165,7 +168,7 @@ export default function SchedulingBoard({ activeJobs, techs, onMoveJob }) {
     const [hours, minutes] = moveDraft.time.split(':').map(Number);
     const minute = hours * 60 + minutes;
     if (!Number.isFinite(minute) || minute < BOARD_START_MINUTE || minute > BOARD_END_MINUTE - 30) {
-      setMoveError('Choose a start time between 6:00 AM and 9:30 PM.');
+      setMoveError('Choose a start time between 12:00 AM and 11:30 PM.');
       return;
     }
     if (!moveDraft.techEmail) {
@@ -255,9 +258,10 @@ export default function SchedulingBoard({ activeJobs, techs, onMoveJob }) {
         <div className={`grid gap-4 ${showGrid ? 'xl:grid-cols-[minmax(0,1fr)_260px]' : ''}`}>
           {showGrid && (
           <div className="overflow-x-auto rounded-3xl border border-slate-700 bg-slate-900/70">
-            <div style={{ minWidth: 140 + 7 * 130 }}>
-              <div className="grid text-xs text-slate-400" style={{ gridTemplateColumns: '140px repeat(7, minmax(130px, 1fr))' }}>
+            <div style={{ minWidth: 140 + 40 + 7 * 130 }}>
+              <div className="grid text-xs text-slate-400" style={{ gridTemplateColumns: GRID_COLUMNS }}>
                 <div className="p-2" />
+                <div />
                 {days.map((day) => (
                   <div key={pacificDayKey(day)} className={`p-2 border-l border-slate-700 text-center ${pacificDayKey(day) === today ? 'text-teal-300 font-semibold' : ''}`}>
                     {dayLabel(day)}
@@ -266,11 +270,22 @@ export default function SchedulingBoard({ activeJobs, techs, onMoveJob }) {
               </div>
 
               {rows.map((row) => (
-                <div key={row.key} className="grid border-t border-slate-700" style={{ gridTemplateColumns: '140px repeat(7, minmax(130px, 1fr))' }}>
+                <div key={row.key} className="grid border-t border-slate-700" style={{ gridTemplateColumns: GRID_COLUMNS }}>
                   <div className="sticky left-0 z-10 bg-slate-900 p-2 flex items-start">
                     {row.tech
                       ? <TechNameWithPhoto job={{ assignedTechEmail: row.tech.email, assignedTechName: row.tech.name }} techs={techs} />
                       : <span className="text-sm text-slate-400">Unassigned</span>}
+                  </div>
+                  <div className="relative text-[10px] text-slate-500" style={{ height: GRID_HEIGHT }} aria-hidden="true">
+                    {HOURS.map((hour) => (
+                      <span
+                        key={hour}
+                        className={`absolute right-1 ${hour === 0 ? '' : '-translate-y-1/2'}`}
+                        style={{ top: (hour * 60 - BOARD_START_MINUTE) * PX_PER_MINUTE }}
+                      >
+                        {hourLabel(hour)}
+                      </span>
+                    ))}
                   </div>
                   {days.map((day) => (
                     <DayCell

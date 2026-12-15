@@ -49,21 +49,29 @@ const pacificHhmm = (ms) => {
   return `${String(hour).padStart(2, '0')}${String(minute).padStart(2, '0')}`;
 };
 
-export const BOARD_START_MINUTE = 6 * 60;
-export const BOARD_END_MINUTE = 22 * 60;
+export const BOARD_START_MINUTE = 0;
+export const BOARD_END_MINUTE = 24 * 60;
 export const MOVABLE_STATUSES = ['Pending', 'Assigned', 'Dispatched'];
 export const isJobMovable = (job) => MOVABLE_STATUSES.includes(job.status);
 
 export const snapMinute = (minute, step = 30) => Math.round(minute / step) * step;
 
+const wallMinute = (ms) => {
+  const { hour, minute } = pacificParts(ms);
+  return hour * 60 + minute;
+};
+
 // Returns the part of a window that falls on one Pacific day within the board's visible hours, as pixel-ready minutes
+// Positions are wall-clock minutes so they line up with the hour lines on 23/25-hour daylight-saving days
 export const getDayPlacement = (window, day) => {
   const boardStart = pacificMinuteMs(day, BOARD_START_MINUTE);
   const boardEnd = pacificMinuteMs(day, BOARD_END_MINUTE);
   const start = Math.max(window.start, boardStart);
   const end = Math.min(window.end, boardEnd);
   if (end <= start) return null;
-  return { top: (start - boardStart) / 60000, height: (end - start) / 60000 };
+  const startMinute = start === boardStart ? BOARD_START_MINUTE : wallMinute(start);
+  const endMinute = end === boardEnd ? BOARD_END_MINUTE : wallMinute(end);
+  return { top: startMinute - BOARD_START_MINUTE, height: endMinute - startMinute };
 };
 
 export const conflictMessage = (techName, conflict) => {
