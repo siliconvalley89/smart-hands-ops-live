@@ -742,18 +742,24 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const NET_TERMS_DAYS = 30;
 const REMINDER_PAGE_SIZE = 200;
 const REMINDER_STAGES = [
-  { afterDays: 1, message: 'Your invoice is past due. Please submit payment using the bank details on your invoice.' },
-  { afterDays: 7, message: 'Your invoice is now 7 days past due. Please submit payment as soon as possible.' },
-  { afterDays: 14, message: 'Final reminder: your invoice is 14 days past due. Please contact us today to arrange payment.' },
+  { afterDays: 1, action: 'Please submit payment using the bank details on your invoice.' },
+  { afterDays: 7, action: 'Please submit payment as soon as possible.' },
+  { afterDays: 14, prefix: 'Final reminder: ', action: 'Please contact us today to arrange payment.' },
 ];
 
-async function getInvoiceBalance(jobId) {
+function reminderMessage(stage, days, balance) {
+  const age = `${days} day${days === 1 ? '' : 's'}`;
+  return `${stage.prefix || ''}Your invoice is ${age} past due. ${stage.action} Balance due: $${balance.toFixed(2)}.`;
+}
+
+async function getInvoiceBalance(jobId, transaction) {
   const db = getFirestore();
   const jobRef = db.collection('jobs').doc(jobId);
+  const read = (ref) => transaction ? transaction.get(ref) : ref.get();
   const [billingSnap, consumablesSnap, paymentsSnap] = await Promise.all([
-    db.collection('jobBilling').doc(jobId).get(),
-    jobRef.collection('consumables').get(),
-    jobRef.collection('payments').get(),
+    read(db.collection('jobBilling').doc(jobId)),
+    read(jobRef.collection('consumables')),
+    read(jobRef.collection('payments')),
   ]);
   const billing = billingSnap.data() || {};
   const prices = billing.consumablePrices || {};
@@ -766,6 +772,33 @@ async function getInvoiceBalance(jobId) {
     .filter((payment) => !payment.voided)
     .reduce((sum, payment) => sum + Math.round(Number(payment.amount || 0) * 100), 0);
   return { billing, balance: Math.max(0, totalCents - paidCents) / 100 };
+}
+
+// Match src/lib/payments.js: Net 30 from sign-off, then full elapsed days.
+// Reserve before sending. Never call EmailJS inside a retryable transaction.
+async function reserveReminder(db, jobRef, now) {
+  return db.runTransaction(async (tx) => {
+    const job = (await tx.get(jobRef)).data();
+    if (job?.invoiceSent !== true) return null;
+    const signedOff = job.adminSignedOffAt?.toMillis?.();
+    if (!Number.isFinite(signedOff)) return null;
+    const dueMs = signedOff + NET_TERMS_DAYS * DAY_MS;
+    const daysOverdue = Math.floor((now - dueMs) / DAY_MS);
+    if (daysOverdue < 1) return null;
+
+    const { billing, balance } = await getInvoiceBalance(jobRef.id, tx);
+    if (!Number.isFinite(balance) || balance <= 0) return null;
+    const item = { jobId: jobRef.id, job, balance, daysOverdue };
+    const stage = reminderStageFor(daysOverdue, REMINDER_STAGES);
+    const previous = billing.paymentReminderStage ?? 0;
+    if (!job.clientEmail?.trim() || billing.paymentReminderPending ||
+        !Number.isInteger(previous) || previous < 0 || stage <= previous) return item;
+
+    tx.set(db.collection('jobBilling').doc(jobRef.id), {
+      paymentReminderPending: { stage, startedAt: new Date(now) },
+    }, { merge: true });
+    return { ...item, stage };
+  });
 }
 
 exports.sendPaymentReminders = onSchedule(
@@ -795,20 +828,13 @@ exports.sendPaymentReminders = onSchedule(
       const page = await pageQuery.get();
 
       for (const jobDoc of page.docs) {
-        const job = jobDoc.data();
-        if (job.invoiceSent !== true) continue;
-
-        const { billing, balance } = await getInvoiceBalance(jobDoc.id);
-        if (balance <= 0) continue;
-
-        const dueMs = job.adminSignedOffAt.toMillis() + NET_TERMS_DAYS * DAY_MS;
-        const daysOverdue = Math.floor((now - dueMs) / DAY_MS);
-        overdue.push({ jobId: jobDoc.id, job, balance, daysOverdue });
-
-        const stageNumber = reminderStageFor(daysOverdue, REMINDER_STAGES);
-        if (stageNumber <= (billing.paymentReminderStage || 0) || !job.clientEmail) continue;
-
+        if (jobDoc.data().invoiceSent !== true) continue;
         try {
+          const item = await reserveReminder(db, jobDoc.ref, now);
+          if (!item) continue;
+          overdue.push(item);
+          const { job, stage, daysOverdue, balance } = item;
+          if (!stage) continue;
           await sendEmailJs(serviceId, templateId, publicKey, privateKey, {
             to_email:       job.clientEmail,
             to_name:        job.client || 'Valued Customer',
@@ -816,15 +842,16 @@ exports.sendPaymentReminders = onSchedule(
             job_task:       job.task || '',
             job_location:   job.location || '',
             tech_name:      '',
-            status_message: `${REMINDER_STAGES[stageNumber - 1].message} Balance due: $${balance.toFixed(2)}.`,
+            status_message: reminderMessage(REMINDER_STAGES[stage - 1], daysOverdue, balance),
             job_id:         jobDoc.id,
           });
           await db.collection('jobBilling').doc(jobDoc.id).set({
-            paymentReminderStage: stageNumber,
+            paymentReminderStage: stage,
+            paymentReminderPending: null,
             paymentRemindedAt: new Date(),
           }, { merge: true });
         } catch (err) {
-          console.error(`Payment reminder failed for job ${jobDoc.id}:`, err.message);
+          console.error(`Payment reminder failed for job ${jobDoc.id}. Check delivery before clearing any pending claim:`, err.message);
         }
       }
 
