@@ -60,7 +60,7 @@ function fixture(days, options = {}) {
     clients: () => sent.filter(m => m.job_status === 'Payment reminder') };
 }
 
-for (const [age, stage] of [[-1,0],[0,0],[0.999,0],[1,1],[6,1],[7,2],[11,2],[13,2],[14,3],[24,3],[27,3]]) {
+for (const [age, stage] of [[-1,0],[0,0],[1,1],[6,1],[7,2],[11,2],[13,2],[14,3],[24,3],[27,3]]) {
   test('elapsed days ' + age, async () => {
     const fee = age === 24 ? 650 : 450;
     const f = fixture(age, { billing: { serviceFee: fee } });
@@ -75,6 +75,21 @@ for (const [age, stage] of [[-1,0],[0,0],[0.999,0],[1,1],[6,1],[7,2],[11,2],[13,
     assert.ok(digest.includes('$' + fee + '.00, ' + age + ' day(s) overdue'));
   });
 }
+for (const age of [1 / day, 0.5, 0.999, (day - 1) / day]) {
+  test('digest only during first overdue day at ' + age + ' days', async () => {
+    const f = fixture(age);
+    await f.run();
+    assert.deepEqual(f.sent.map(m => m.job_status), ['Receivables digest']);
+    assert.ok(f.sent[0].status_message.includes('$450.00, 0 day(s) overdue'));
+    assert.equal(f.billing.paymentReminderPending, undefined);
+    assert.equal(f.billing.paymentReminderStage, undefined);
+  });
+}
+test('paid invoice stays out of first-day digest', async () => {
+  const f = fixture(0.5, { payments: [{ amount: 450 }] });
+  await f.run();
+  assert.equal(f.sent.length, 0);
+});
 for (const options of [
   { job: { invoiceSent: false } }, { job: { adminSignedOffAt: null } },
   { payments: [{ amount: 450 }] }, { payments: [{ amount: 451 }] },

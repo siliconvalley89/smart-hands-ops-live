@@ -783,12 +783,14 @@ async function reserveReminder(db, jobRef, now) {
     const signedOff = job.adminSignedOffAt?.toMillis?.();
     if (!Number.isFinite(signedOff)) return null;
     const dueMs = signedOff + NET_TERMS_DAYS * DAY_MS;
+    if (now <= dueMs) return null;
     const daysOverdue = Math.floor((now - dueMs) / DAY_MS);
-    if (daysOverdue < 1) return null;
 
     const { billing, balance } = await getInvoiceBalance(jobRef.id, tx);
     if (!Number.isFinite(balance) || balance <= 0) return null;
     const item = { jobId: jobRef.id, job, balance, daysOverdue };
+    // Include partial days in the digest without reserving a customer reminder.
+    if (daysOverdue < 1) return item;
     const stage = reminderStageFor(daysOverdue, REMINDER_STAGES);
     const previous = billing.paymentReminderStage ?? 0;
     if (!job.clientEmail?.trim() || billing.paymentReminderPending ||
