@@ -1,0 +1,112 @@
+// Run with node --test functions/payment-reminders.test.cjs. No SDK or network.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const vm = require('node:vm');
+const { reminderStageFor } = require('./reminders');
+const source = readFileSync(require.resolve('./index.js'), 'utf8');
+const block = source.slice(source.indexOf('const DAY_MS ='), source.indexOf('// Emails a link to the job'));
+const now = Date.parse('2026-12-16T09:15:00-08:00');
+const day = 86400000;
+
+function fixture(days, options = {}) {
+  const billing = { serviceFee: 450, ...options.billing };
+  const job = {
+    invoiceSent: true, clientEmail: 'client@example.invalid',
+    adminSignedOffAt: { toMillis: () => now - (30 + days) * day },
+    ...options.job,
+  };
+  const sent = [];
+  const docs = (rows = []) => ({ docs: rows.map(row => ({ id: 'x', data: () => row })) });
+  const jobRef = { id: 'synthetic', collection: name => name };
+  const billingRef = { set(fields) {
+    if (options.writeError) throw Error('write');
+    Object.assign(billing, fields);
+  } };
+  const tx = {
+    get(ref) {
+      if (ref === jobRef) return { data: () => job };
+      if (ref === billingRef) return { data: () => ({ ...billing }) };
+      return docs(options[ref]);
+    },
+    set(ref, fields) { assert.equal(ref, billingRef); Object.assign(billing, fields); },
+  };
+  let queue = Promise.resolve();
+  const db = {
+    runTransaction(fn) { return queue = queue.then(() => fn(tx)); },
+    collection(name) {
+      return {
+        doc: () => name === 'jobs' ? jobRef : billingRef,
+        where() { return this; }, orderBy() { return this; }, limit() { return this; },
+        get: () => name === 'users' ? docs([{ email: 'admin@example.invalid' }]) :
+          { size: 1, docs: [{ id: jobRef.id, ref: jobRef, data: () => job }] },
+      };
+    },
+  };
+  const secret = { value: () => 'fake' };
+  const api = {};
+  vm.runInNewContext(block, {
+    exports: api, reminderStageFor, getFirestore: () => db, onSchedule: (_, fn) => fn,
+    Date: class extends Date { static now() { return now; } },
+    Timestamp: { fromMillis: n => n }, console: { error() {} },
+    emailjsServiceId: secret, emailjsTemplateId: secret, emailjsPublicKey: secret, emailjsPrivateKey: secret,
+    sendEmailJs: async (...args) => {
+      const message = args.at(-1);
+      sent.push(message);
+      if (options.sendError && message.job_status === 'Payment reminder') throw Error('unknown delivery');
+    },
+  });
+  return { run: api.sendPaymentReminders, billing, sent,
+    clients: () => sent.filter(m => m.job_status === 'Payment reminder') };
+}
+
+for (const [age, stage] of [[-1,0],[0,0],[0.999,0],[1,1],[6,1],[7,2],[11,2],[13,2],[14,3],[24,3],[27,3]]) {
+  test('elapsed days ' + age, async () => {
+    const fee = age === 24 ? 650 : 450;
+    const f = fixture(age, { billing: { serviceFee: fee } });
+    await f.run();
+    if (!stage) return assert.equal(f.sent.length, 0);
+    assert.equal(f.billing.paymentReminderStage, stage);
+    assert.equal(f.sent.length, 2);
+    const [client, digest] = f.sent.map(m => m.status_message);
+    assert.ok(client.includes(age + (age === 1 ? ' day' : ' days') + ' past due'));
+    assert.ok(client.includes('$' + fee + '.00'));
+    assert.equal(client.startsWith('Final reminder:'), stage === 3);
+    assert.ok(digest.includes('$' + fee + '.00, ' + age + ' day(s) overdue'));
+  });
+}
+for (const options of [
+  { job: { invoiceSent: false } }, { job: { adminSignedOffAt: null } },
+  { payments: [{ amount: 450 }] }, { payments: [{ amount: 451 }] },
+  { payments: [{ amount: 'invalid' }] },
+]) test('skip ' + JSON.stringify(options), async () => {
+  const f = fixture(27, options);
+  await f.run();
+  assert.equal(f.sent.length, 0);
+});
+test('partial payment, consumables, voids and missed stages', async () => {
+  const f = fixture(24, { billing: { paymentReminderStage: 1, consumablePrices: { x: 1.25 } },
+    consumables: [{ qty: 2 }], payments: [{ amount: 450, voided: true }, { amount: 100.01 }] });
+  await f.run();
+  assert.ok(f.clients()[0].status_message.includes('$352.49'));
+  assert.equal(f.billing.paymentReminderStage, 3);
+});
+for (const options of [{ job: { clientEmail: ' ' } }, { billing: { paymentReminderStage: 3 } }]) {
+  test('digest only ' + JSON.stringify(options), async () => {
+    const f = fixture(27, options);
+    await f.run();
+    assert.deepEqual(f.sent.map(m => m.job_status), ['Receivables digest']);
+  });
+}
+for (const options of [{}, { sendError: true }, { writeError: true }]) {
+  test('overlap and retry ' + JSON.stringify(options), async () => {
+    const f = fixture(27, options);
+    await Promise.all([f.run(), f.run()]);
+    await f.run();
+    assert.equal(f.clients().length, 1);
+    if (options.sendError || options.writeError) {
+      assert.equal(f.billing.paymentReminderStage, undefined);
+      assert.equal(f.billing.paymentReminderPending.stage, 3);
+    } else assert.equal(f.billing.paymentReminderPending, null);
+  });
+}
