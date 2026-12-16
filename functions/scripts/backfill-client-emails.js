@@ -18,14 +18,6 @@ function correctedEmail(value) {
 async function findCorrections(db) {
   const corrections = [];
   const staffToReview = [];
-  for (const name of CLIENT_EMAIL_COLLECTIONS) {
-    const snap = await db.collection(name).select('clientEmail').get();
-    for (const doc of snap.docs) {
-      const from = doc.get('clientEmail');
-      const to = correctedEmail(from);
-      if (to !== null) corrections.push({ doc, field: 'clientEmail', from, to });
-    }
-  }
   const users = await db.collection('users').select('email', 'role').get();
   for (const doc of users.docs) {
     const from = doc.get('email');
@@ -35,6 +27,15 @@ async function findCorrections(db) {
     // A technician's email is also on their technician record and every job assigned to them, and
     // changing those sends notifications, so staff accounts are only listed.
     else staffToReview.push({ path: doc.ref.path, role: doc.get('role') || 'no role', email: from });
+  }
+  // After the users: correcting a job links it to its client's company, which is found by their email
+  for (const name of CLIENT_EMAIL_COLLECTIONS) {
+    const snap = await db.collection(name).select('clientEmail').get();
+    for (const doc of snap.docs) {
+      const from = doc.get('clientEmail');
+      const to = correctedEmail(from);
+      if (to !== null) corrections.push({ doc, field: 'clientEmail', from, to });
+    }
   }
   return { corrections, staffToReview };
 }

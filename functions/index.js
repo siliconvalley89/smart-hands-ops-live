@@ -1060,15 +1060,16 @@ exports.setClientCompany = onCall(async (request) => {
   if (user.role !== 'client') throw new HttpsError('failed-precondition', 'Only client accounts can belong to a company.');
 
   const company = companyName ? await findOrCreateCompany(db, companyName, request.auth.token.email) : null;
-  // The profile first: a record created meanwhile is then matched by stampClientJob or by the sync below
-  await userRef.update({ ...companyFields(company), companyAccess: company ? companyAccess : FieldValue.delete() });
-  const recordsMoved = await syncClientRecords(db, user.email, company);
+  // The profile first: a record created meanwhile is then matched by stampClientJob or by the sync below.
+  // Older profiles may have capitals in the email, which would hide their records from both.
+  await userRef.update({ ...(user.email ? { email: normalizeEmail(user.email) } : {}), ...companyFields(company), companyAccess: company ? companyAccess : FieldValue.delete() });
+  const { jobs, moved } = await syncClientRecords(db, user.email, company);
   await addAuditEntry({
     entityType: 'account',
     action: 'companyChanged',
     details: { user: user.email || uid, company: company?.companyName || '', access: companyAccess, previousCompany: user.companyName || '', previousAccess: user.companyId ? user.companyAccess || 'manager' : '' },
   }, request.auth.token.email);
-  return { companyName: company?.companyName || '', created: Boolean(company?.created), recordsMoved };
+  return { companyName: company?.companyName || '', created: Boolean(company?.created), jobs, recordsMoved: moved };
 });
 
 // Keeps a job under its client's company, and records which person signed it off. updatedBy is

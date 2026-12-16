@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { httpsCallable } from 'firebase/functions';
 import { functions } from '../firebase';
-import { COMPANY_ACCESS_LABELS } from '../lib/clientAccess';
+import { COMPANY_ACCESS_LABELS, companySavedMessage } from '../lib/clientAccess';
 import ClientCompanyFields from './ClientCompanyFields';
 
 // Shows which company a client login belongs to, and lets an admin change it.
@@ -16,7 +16,7 @@ export default function UserCompanyEditor({ user, companies }) {
     try {
       const { data } = await httpsCallable(functions, 'setClientCompany')({ uid: user.id, companyName: draft.companyName, companyAccess: draft.companyAccess });
       setDraft(null);
-      setMessage(`Saved.${data.recordsMoved ? ` ${data.recordsMoved} earlier record(s) moved with them.` : ''} If they are signed in, they need to refresh the page.`);
+      setMessage(companySavedMessage(user.email, data));
     } catch (error) {
       console.error('Save client company failed', error);
       setMessage(error.message || 'Unable to save the company.');

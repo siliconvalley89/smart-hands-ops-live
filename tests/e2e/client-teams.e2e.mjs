@@ -68,6 +68,21 @@ check('both joined the existing company, not a duplicate', (await db.collection(
   && (await db.collection('users').where('companyId', '==', COMPANY).get()).size === 3);
 check('work Pat requested before having a login joined the company', (await job('pat-earlier')).companyId === COMPANY);
 
+// Older data: a login and its records saved with capitals or stray spaces, as typed.
+await adminAuth.createUser({ uid: 'kim-uid', email: 'kim@example-compute.example', password: PASSWORD, emailVerified: true });
+await db.doc('users/kim-uid').set({ uid: 'kim-uid', email: 'Kim@example-compute.example', displayName: 'Kim', role: 'client' });
+await db.doc('jobs/kim-caps').set({ client: 'Kim', clientEmail: 'KIM@Example-Compute.example', status: 'Pending', billingMigrated: true, invoiceSent: false, clientSignedOff: false, createdAt: new Date() });
+await db.doc('quotes/kim-quote').set({ client: 'Kim', clientEmail: 'Kim@example-compute.example ', status: 'Draft' });
+await sleep(3000);
+const kimSaved = await admin.call('setClientCompany', { uid: 'kim-uid', companyName: COMPANY_NAME, companyAccess: 'manager' });
+await sleep(3000); // any trigger that would undo the link has run
+const [kimJob, kimQuote, kimUser] = [await job('kim-caps'), (await db.doc('quotes/kim-quote').get()).data(), (await db.doc('users/kim-uid').get()).data()];
+check('saving a company links records saved with capitals, and corrects the emails', kimSaved.jobs === 1 && kimSaved.recordsMoved === 2
+  && [kimJob, kimQuote].every((r) => r.companyId === COMPANY && r.clientEmail === 'kim@example-compute.example') && kimUser.email === 'kim@example-compute.example', JSON.stringify(kimSaved));
+const kimAgain = await admin.call('setClientCompany', { uid: 'kim-uid', companyName: COMPANY_NAME, companyAccess: 'manager' });
+check('saving again changes nothing and still counts the job', kimAgain.jobs === 1 && kimAgain.recordsMoved === 0);
+await admin.call('setClientCompany', { uid: 'kim-uid', companyName: '' });
+
 const signIn = async (s, email) => {
   const user = await adminAuth.getUserByEmail(email);
   await adminAuth.updateUser(user.uid, { emailVerified: true });
@@ -131,7 +146,7 @@ check('promoting Lee applies at once, without signing in again', (await getDocFr
 await admin.call('setClientCompany', { uid: leeUid, companyName: '' });
 check('removing Lee ends access at once', await denied(open(lee)) && await denied(getDocFromServer(doc(lee.store, 'jobs/demo-job-07'))));
 const accountEntries = (await db.collection('auditLog').where('entityType', '==', 'account').get()).docs.map((d) => d.data());
-check('access changes are recorded', accountEntries.length === 2 && accountEntries.every((entry) => entry.actorEmail === 'admin@sv-demo.example'));
+check('access changes are recorded', accountEntries.length === 5 && accountEntries.every((entry) => entry.actorEmail === 'admin@sv-demo.example'));
 
 // 7. Changing a job's contact moves it to the new contact's company
 await db.doc('jobs/pat-earlier').update({ clientEmail: 'ops@sample-ridge.example' });
