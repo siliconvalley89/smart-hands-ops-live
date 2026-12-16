@@ -70,17 +70,20 @@ async function syncRecordCompany(db, ref, { created }) {
 }
 
 // Moves everything requested under this client's email to their company (null: to no company).
+// Reads every record's email, because older ones may be saved with capitals or stray spaces that a
+// query would miss; those are corrected too, since the rules compare emails exactly.
 async function syncClientRecords(db, email, company) {
   const clientEmail = normalizeEmail(email);
-  if (!clientEmail) return 0;
-  const snaps = await Promise.all(COMPANY_RECORDS.map((name) => db.collection(name).where('clientEmail', '==', clientEmail).get()));
-  const docs = snaps.flatMap((snap) => snap.docs).filter((doc) => !hasCompany(doc, company));
-  for (let i = 0; i < docs.length; i += BATCH_LIMIT) {
+  if (!clientEmail) return { jobs: 0, moved: 0 };
+  const snaps = await Promise.all(COMPANY_RECORDS.map((name) => db.collection(name).select('clientEmail', 'companyId', 'companyName').get()));
+  const [jobs, ...others] = snaps.map((snap) => snap.docs.filter((doc) => normalizeEmail(doc.get('clientEmail')) === clientEmail));
+  const changed = [...jobs, ...others.flat()].filter((doc) => doc.get('clientEmail') !== clientEmail || !hasCompany(doc, company));
+  for (let i = 0; i < changed.length; i += BATCH_LIMIT) {
     const batch = db.batch();
-    docs.slice(i, i + BATCH_LIMIT).forEach((doc) => batch.update(doc.ref, companyFields(company)));
+    changed.slice(i, i + BATCH_LIMIT).forEach((doc) => batch.update(doc.ref, { clientEmail, ...companyFields(company) }));
     await batch.commit();
   }
-  return docs.length;
+  return { jobs: jobs.length, moved: changed.length };
 }
 
 module.exports = {

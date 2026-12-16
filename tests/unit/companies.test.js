@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { canSeeBilling, clientCanApprove, clientScope, companyCounts, companyHint, signedOffBy } from '../../src/lib/clientAccess';
+import { canSeeBilling, clientCanApprove, clientScope, companyCounts, companyHint, companySavedMessage, signedOffBy } from '../../src/lib/clientAccess';
 
 const require = createRequire(import.meta.url);
 const { parseCompany, canApprove, ownsRecord } = require('../../functions/companies.js');
@@ -69,9 +69,15 @@ describe('company labels', () => {
 
   it('counts logins per company and warns when a name is new', () => {
     expect(companies).toEqual([{ name: 'Acme', people: 2 }]);
-    expect(companyHint(' acme ', companies)).toBe('Shares all jobs at Acme (2 people).');
+    expect(companyHint(' acme ', companies)).toBe('Shares all jobs at Acme. 2 logins in this company.');
     expect(companyHint('Acmee', companies)).toBe('New company: Acmee');
     expect(companyHint('', companies)).toMatch(/No company/);
+  });
+
+  it('says how many jobs saving a company linked, and when there were none', () => {
+    expect(companySavedMessage('pat@acme.com', { companyName: 'Acme', jobs: 3 })).toMatch(/^Saved\. 3 jobs under pat@acme\.com linked to Acme\./);
+    expect(companySavedMessage('pat@acme.com', { companyName: 'Acme', jobs: 0 })).toMatch(/no jobs were found under pat@acme\.com/);
+    expect(companySavedMessage('pat@acme.com', { companyName: '', jobs: 1 })).toMatch(/only the 1 job under/);
   });
 
   it('names who signed off', () => {

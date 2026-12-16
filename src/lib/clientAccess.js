@@ -35,5 +35,14 @@ export const companyHint = (name, companies) => {
   if (!typed) return 'No company: sees only jobs under their own email.';
   const match = companies.find((company) => company.name.toLowerCase() === typed.toLowerCase());
   if (!match) return `New company: ${typed}`;
-  return `Shares all jobs at ${match.name} (${match.people} ${match.people === 1 ? 'person' : 'people'}).`;
+  return `Shares all jobs at ${match.name}. ${match.people} ${match.people === 1 ? 'login' : 'logins'} in this company.`;
+};
+
+// What saving a company did with this person's jobs, so an admin can see whether they were linked.
+export const companySavedMessage = (email, { companyName, jobs = 0 }) => {
+  const count = `${jobs} ${jobs === 1 ? 'job' : 'jobs'}`;
+  const refresh = 'If they are signed in, they need to refresh the page.';
+  if (!companyName) return `Saved. No company; they see only the ${count} under their own email. ${refresh}`;
+  if (!jobs) return `Saved, but no jobs were found under ${email}. A job links by its client email. ${refresh}`;
+  return `Saved. ${count} under ${email} linked to ${companyName}. ${refresh}`;
 };
