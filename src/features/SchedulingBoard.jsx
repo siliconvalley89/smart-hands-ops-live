@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { DndContext, DragOverlay, MouseSensor, TouchSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors } from '@dnd-kit/core';
+import { DndContext, DragOverlay, MeasuringStrategy, MouseSensor, TouchSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors } from '@dnd-kit/core';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import TechNameWithPhoto from './TechNameWithPhoto';
 import {
   BOARD_END_MINUTE,
@@ -18,9 +19,9 @@ import {
   pacificDayKey,
   pacificDayOf,
   pacificMinuteMs,
-  pacificParts,
   pacificWeekDays,
 } from '../lib/pacificTime';
+import { pacificInputParts, shiftByWeeks, startFromInputs, weeksBetween } from '../lib/reschedule';
 
 const PX_PER_MINUTE = 1;
 const GRID_HEIGHT = (BOARD_END_MINUTE - BOARD_START_MINUTE) * PX_PER_MINUTE;
@@ -33,8 +34,11 @@ const hourLabel = (hour) => `${hour % 12 || 12}${hour < 12 ? 'a' : 'p'}`;
 
 const timeLabel = (ms) => formatPacific(ms, { hour: 'numeric', minute: '2-digit' });
 const dayLabel = (day) => formatPacificDay(day, { weekday: 'short', month: 'numeric', day: 'numeric' });
-const pad = (value) => String(value).padStart(2, '0');
 const todayKey = () => pacificDayKey(pacificDayOf(Date.now()));
+// Holding a dragged job over a week edge turns the page this often, so it can go any number of weeks ahead
+const WEEK_FLIP_MS = 800;
+// Re-measure drop targets during a drag, since turning the week swaps in new day columns
+const MEASURING = { droppable: { strategy: MeasuringStrategy.Always } };
 
 function JobCard({ dragId, job, movable, onOpen, className, style, children }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
@@ -51,6 +55,7 @@ function JobCard({ dragId, job, movable, onOpen, className, style, children }) {
   return (
     <div
       ref={setNodeRef}
+      data-drag-card
       {...(movable ? attributes : {})}
       {...(movable ? listeners : {})}
       onClick={movable && onOpen ? onOpen : undefined}
@@ -60,6 +65,22 @@ function JobCard({ dragId, job, movable, onOpen, className, style, children }) {
       style={style}
     >
       {children}
+    </div>
+  );
+}
+
+function WeekEdge({ direction }) {
+  const { setNodeRef, isOver } = useDroppable({ id: `week|${direction}`, data: { weekShift: direction } });
+  const Icon = direction < 0 ? ChevronLeft : ChevronRight;
+  return (
+    <div
+      ref={setNodeRef}
+      className={`fixed top-0 bottom-0 z-[60] flex w-16 items-center justify-center border-teal-500 text-teal-100 backdrop-blur-sm transition-colors ${direction < 0 ? 'left-0 border-r-2' : 'right-0 border-l-2'} ${isOver ? 'bg-teal-600/70' : 'bg-teal-950/70'}`}
+    >
+      <div className="flex flex-col items-center gap-2 text-center text-xs font-semibold">
+        <Icon size={28} />
+        <span className="[writing-mode:vertical-rl]">{direction < 0 ? 'Hold for earlier weeks' : 'Hold for later weeks'}</span>
+      </div>
     </div>
   );
 }
@@ -81,6 +102,10 @@ export default function SchedulingBoard({ activeJobs, techs, onMoveJob }) {
   const [moveError, setMoveError] = useState('');
   const [boardError, setBoardError] = useState('');
   const [draggingJob, setDraggingJob] = useState(null);
+  const [edgeShift, setEdgeShift] = useState(0);
+  // The dragged job and where its card's top edge started. The card leaves the page if the week turns
+  // mid-drag, and dnd-kit then loses its data, so both are kept here for the drop.
+  const dragStart = useRef(null);
   const errorRef = useRef(null);
   const formRef = useRef(null);
   const movingJobId = moveDraft?.job.id;
@@ -99,6 +124,12 @@ export default function SchedulingBoard({ activeJobs, techs, onMoveJob }) {
   useEffect(() => {
     if (movingJobId) formRef.current?.scrollIntoView({ block: 'nearest' });
   }, [movingJobId]);
+
+  useEffect(() => {
+    if (!edgeShift) return undefined;
+    const timer = setInterval(() => setAnchor((prev) => addPacificDays(prev, edgeShift * 7)), WEEK_FLIP_MS);
+    return () => clearInterval(timer);
+  }, [edgeShift]);
 
   const techRows = (techs || [])
     .filter((tech) => tech.email)
@@ -129,16 +160,44 @@ export default function SchedulingBoard({ activeJobs, techs, onMoveJob }) {
     if (message) setBoardError(message);
   };
 
-  const handleDragStart = ({ active }) => setDraggingJob(active.data.current.job);
+  const handleDragStart = ({ active, activatorEvent }) => {
+    const card = activatorEvent?.target?.closest?.('[data-drag-card]');
+    dragStart.current = card ? { jobId: active.data.current.jobId, top: card.getBoundingClientRect().top } : null;
+    setDraggingJob(active.data.current.job);
+  };
 
-  const handleDragEnd = ({ active, over }) => {
+  const handleDragOver = ({ over }) => setEdgeShift(over?.data.current?.weekShift || 0);
+
+  const endDrag = () => {
     setDraggingJob(null);
-    const translated = active.rect.current.translated;
-    if (!over || !translated) return;
-    const job = activeJobs.find((item) => item.id === active.data.current.jobId);
+    setEdgeShift(0);
+  };
+
+  // Dropped on a week edge: same day and time in the week now on screen, or one week over if it hasn't turned yet
+  const dropOnWeekEdge = (job, direction) => {
+    const win = getJobWindow(job);
+    if (!win) {
+      setBoardError('Drop an unscheduled job on a day to give it a time.');
+      return;
+    }
+    const shown = weeksBetween(pacificDayOf(win.start), anchor);
+    const weeks = shown === 0 || Math.sign(shown) !== direction ? direction : shown;
+    requestMove(job, { techEmail: job.assignedTechEmail, startMs: shiftByWeeks(win.start, weeks) });
+  };
+
+  const handleDragEnd = ({ over, delta }) => {
+    endDrag();
+    const start = dragStart.current;
+    dragStart.current = null;
+    if (!over || !start) return;
+    const job = activeJobs.find((item) => item.id === start.jobId);
     if (!job) return;
+    if (over.data.current.weekShift) {
+      dropOnWeekEdge(job, over.data.current.weekShift);
+      return;
+    }
     const { rowKey, day } = over.data.current;
-    const minute = snapMinute(BOARD_START_MINUTE + (translated.top - over.rect.top) / PX_PER_MINUTE);
+    const minute = snapMinute(BOARD_START_MINUTE + (start.top + delta.y - over.rect.top) / PX_PER_MINUTE);
     const clamped = Math.min(Math.max(minute, BOARD_START_MINUTE), BOARD_END_MINUTE - 30);
     requestMove(job, { techEmail: rowKey, startMs: pacificMinuteMs(day, clamped) });
   };
@@ -146,14 +205,12 @@ export default function SchedulingBoard({ activeJobs, techs, onMoveJob }) {
   const openMove = (job) => {
     setBoardError('');
     const win = getJobWindow(job);
-    const startDay = win ? pacificDayKey(pacificDayOf(win.start)) : null;
-    const dayIndex = startDay ? days.findIndex((day) => pacificDayKey(day) === startDay) : -1;
-    const start = win ? pacificParts(win.start) : null;
+    const start = win ? pacificInputParts(win.start) : { date: pacificDayKey(days[0]), time: '08:00' };
     setMoveDraft({
       job,
       techEmail: job.assignedTechEmail || techRows[0]?.key || '',
-      dayIndex: dayIndex >= 0 ? dayIndex : 0,
-      time: start ? `${pad(start.hour)}:${pad(start.minute)}` : '08:00',
+      date: start.date,
+      time: start.time,
     });
     setMoveError('');
   };
@@ -165,37 +222,45 @@ export default function SchedulingBoard({ activeJobs, techs, onMoveJob }) {
 
   const submitMove = async (e) => {
     e.preventDefault();
-    const [hours, minutes] = moveDraft.time.split(':').map(Number);
-    const minute = hours * 60 + minutes;
-    if (!Number.isFinite(minute) || minute < BOARD_START_MINUTE || minute > BOARD_END_MINUTE - 30) {
-      setMoveError('Choose a start time between 12:00 AM and 11:30 PM.');
+    const startMs = startFromInputs(moveDraft.date, moveDraft.time);
+    if (startMs == null) {
+      setMoveError('Enter a date and a start time.');
       return;
     }
     if (!moveDraft.techEmail) {
       setMoveError('Choose a tech.');
       return;
     }
-    const message = await onMoveJob(moveDraft.job, { techEmail: moveDraft.techEmail, startMs: pacificMinuteMs(days[moveDraft.dayIndex], minute) });
+    const message = await onMoveJob(moveDraft.job, { techEmail: moveDraft.techEmail, startMs });
     if (message) {
       setMoveError(message);
       return;
     }
     closeMove();
+    setAnchor(pacificDayOf(startMs));
   };
 
   return (
     <DndContext
       sensors={sensors}
       collisionDetection={pointerWithin}
+      measuring={MEASURING}
       onDragStart={handleDragStart}
+      onDragOver={handleDragOver}
       onDragEnd={handleDragEnd}
-      onDragCancel={() => setDraggingJob(null)}
+      onDragCancel={endDrag}
     >
+      {draggingJob && (
+        <>
+          <WeekEdge direction={-1} />
+          <WeekEdge direction={1} />
+        </>
+      )}
       <section className="grid gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl bg-slate-800 border border-slate-700 p-4">
           <div>
             <h2 className="text-xl font-semibold text-white">Schedule</h2>
-            <p className="text-slate-400 text-sm mt-1">Drag an open job, or tap it and choose Move, to change its time, its tech, or both. All times are Pacific (PT).</p>
+            <p className="text-slate-400 text-sm mt-1">Drag an open job, or tap it to type a new date and time. To move it to another week, hold it over the left or right edge while dragging. All times are Pacific (PT).</p>
           </div>
           <div className="flex items-center gap-2 text-sm">
             <button type="button" onClick={() => shiftWeeks(-1)} className="rounded-2xl border border-slate-600 px-3 py-2 text-slate-200 hover:bg-slate-700 transition">Prev</button>
@@ -225,19 +290,20 @@ export default function SchedulingBoard({ activeJobs, techs, onMoveJob }) {
               </select>
             </label>
             <label className="grid gap-1 text-xs text-slate-400">
-              Day
-              <select
-                value={moveDraft.dayIndex}
-                onChange={(e) => setMoveDraft((prev) => ({ ...prev, dayIndex: Number(e.target.value) }))}
+              Date
+              <input
+                type="date"
+                required
+                value={moveDraft.date}
+                onChange={(e) => setMoveDraft((prev) => ({ ...prev, date: e.target.value }))}
                 className="rounded-2xl bg-slate-800 border border-slate-600 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-teal-500"
-              >
-                {days.map((day, index) => <option key={pacificDayKey(day)} value={index}>{dayLabel(day)}</option>)}
-              </select>
+              />
             </label>
             <label className="grid gap-1 text-xs text-slate-400">
               Start (PT)
               <input
                 type="time"
+                required
                 value={moveDraft.time}
                 onChange={(e) => setMoveDraft((prev) => ({ ...prev, time: e.target.value }))}
                 className="rounded-2xl bg-slate-800 border border-slate-600 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-teal-500"
