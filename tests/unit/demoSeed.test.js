@@ -11,6 +11,9 @@ const { assertDemoProject, withinReset, writtenDuringReset, DELETE_GRACE_MS } = 
 const NOW = Date.UTC(2026, 11, 1, 18, 0, 0);
 const data = buildDemoData(NOW);
 const DAY = 24 * 60 * 60 * 1000;
+// Whether a client email belongs to a job's client: anyone at its company, or the contact itself
+const companyOfEmail = (email) => Object.values(PERSONAS).find((persona) => persona.email === email)?.companyId;
+const sameClient = (email, job) => (job.companyId ? companyOfEmail(email) === job.companyId : email === job.clientEmail);
 
 const allStrings = (value) => {
   if (typeof value === 'string') return [value];
@@ -101,7 +104,22 @@ describe('demo seed data shape', () => {
 
   it('includes low-stock parts and one profile per persona', () => {
     expect(data.parts.some((part) => part.data.onHand < part.data.reorderPoint)).toBe(true);
-    expect(data.users.map((user) => user.data.role).sort()).toEqual(['admin', 'adminAssistant', 'client', 'client', 'seniorConsultant', 'tech']);
+    expect(data.users.map((user) => user.data.role).sort()).toEqual(['admin', 'adminAssistant', 'client', 'client', 'client', 'client', 'seniorConsultant', 'tech']);
+  });
+
+  it('puts three people in one client company, sharing open jobs they asked for themselves', () => {
+    const company = PERSONAS.client.companyId;
+    const people = data.users.filter((user) => user.data.companyId === company).map((user) => user.data);
+    expect(people).toHaveLength(3);
+    expect(people.map((person) => person.companyAccess).sort()).toEqual(['manager', 'manager', 'member']);
+    expect(data.companies.filter((entry) => entry.id === company)).toHaveLength(1);
+    const open = data.jobs.filter((job) => job.data.companyId === company && job.data.status !== 'Completed');
+    const requesters = new Set(open.map((job) => job.data.clientEmail));
+    for (const key of ['client', 'clientTeamManager', 'clientTeamMember']) expect(requesters.has(PERSONAS[key].email)).toBe(true);
+    expect(new Set(open.map((job) => job.data.client)).size).toBe(1);
+    const chatAuthors = data.jobs.flatMap((job) => job.clientMessages.map((message) => message.data.authorEmail));
+    expect(chatAuthors).toContain(PERSONAS.clientTeamMember.email);
+    expect(chatAuthors).toContain(PERSONAS.clientTeamManager.email);
   });
 
   it('gives each client persona its own jobs and an open invoice', () => {
@@ -152,10 +170,12 @@ describe('expanded demo dataset (B2)', () => {
     expect(data.maintenanceContracts.map((c) => c.data.active).sort()).toEqual([false, true]);
   });
 
-  it('has open, approved and declined reschedule requests on the requesting client\'s own jobs', () => {
+  it('has open, approved and declined reschedule requests, each from someone at the job\'s client', () => {
     expect(data.rescheduleRequests.map((r) => r.data.status).sort()).toEqual(['Approved', 'Declined', 'Open']);
     for (const request of data.rescheduleRequests) {
-      expect(jobsById.get(request.data.jobId)?.data.clientEmail).toBe(request.data.clientEmail);
+      const job = jobsById.get(request.data.jobId)?.data;
+      expect(sameClient(request.data.clientEmail, job)).toBe(true);
+      expect(request.data.companyId || '').toBe(job.companyId || '');
     }
     const open = data.rescheduleRequests.find((r) => r.data.status === 'Open');
     expect(['Pending', 'Assigned', 'Dispatched']).toContain(jobsById.get(open.data.jobId).data.status);
@@ -174,7 +194,7 @@ describe('expanded demo dataset (B2)', () => {
         expect(staff.includes(message.data.authorRole) || fromAssignedTech).toBe(true);
       }
       for (const message of job.clientMessages) {
-        const fromOwnClient = message.data.authorRole === 'client' && message.data.authorEmail === job.data.clientEmail;
+        const fromOwnClient = message.data.authorRole === 'client' && sameClient(message.data.authorEmail, job.data);
         expect(staff.includes(message.data.authorRole) || fromOwnClient).toBe(true);
       }
       if (job.messages.length) expect(job.data.lastMessageAt).toEqual(job.messages.at(-1).data.createdAt);

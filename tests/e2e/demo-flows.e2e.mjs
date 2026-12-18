@@ -62,15 +62,15 @@ await db.recursiveDelete(db.collection('demoAccessLimits'));
 const bootstrapStart = Date.now();
 const unlocked = await call('demoSignIn', { accessCode: ACCESS_CODE });
 const bootstrapMs = Date.now() - bootstrapStart;
-check('correct code returns the 6 personas', unlocked.result?.personas?.length === 6, unlocked.result?.personas?.map((p) => p.key).join(','));
+check('correct code returns the 8 personas', unlocked.result?.personas?.length === 8, unlocked.result?.personas?.map((p) => p.key).join(','));
 check('persona list exposes no uid or email', unlocked.result?.personas?.every((p) => !('uid' in p) && !('email' in p)));
 const seededCounts = {
   jobs: await count('jobs'), parts: await count('parts'), users: await count('users'), technicians: await count('technicians'),
   quotes: await count('quotes'), maintenanceContracts: await count('maintenanceContracts'), rescheduleRequests: await count('rescheduleRequests'), reviews: await count('reviews'),
 };
-check('bootstrap seeded the full dataset', JSON.stringify(seededCounts) === JSON.stringify({ jobs: 26, parts: 6, users: 6, technicians: 3, quotes: 3, maintenanceContracts: 2, rescheduleRequests: 3, reviews: 3 }), `${JSON.stringify(seededCounts)} in ${bootstrapMs} ms`);
+check('bootstrap seeded the full dataset', JSON.stringify(seededCounts) === JSON.stringify({ jobs: 26, parts: 6, users: 8, technicians: 3, quotes: 3, maintenanceContracts: 2, rescheduleRequests: 3, reviews: 3 }), `${JSON.stringify(seededCounts)} in ${bootstrapMs} ms`);
 const groupCount = async (name) => (await db.collectionGroup(name).get()).size;
-check('seeded photos, attachments and chat messages', (await groupCount('photos')) === 9 && (await groupCount('files')) === 2 && (await groupCount('messages')) === 4 && (await groupCount('clientMessages')) === 4);
+check('seeded photos, attachments and chat messages', (await groupCount('photos')) === 9 && (await groupCount('files')) === 2 && (await groupCount('messages')) === 4 && (await groupCount('clientMessages')) === 7);
 
 // Storage: 11 objects, served through the same token URLs the app stores.
 const STORAGE_HOST = process.env.FIREBASE_STORAGE_EMULATOR_HOST;
@@ -174,8 +174,9 @@ for (let i = 0; i < 90; i += 1) {
   await sleep(1000);
 }
 const emailTo = (address) => logged.find((e) => e.channel === 'email' && e.recipients?.some((r) => r.email === address));
-const toClient = emailTo('client@sv-demo.example');
-check('logged email shows the client persona by name and address', toClient?.recipients?.[0]?.name === 'Casey Client (Demo)' && toClient?.recipientUids?.includes('demo-client') && Boolean(toClient?.createdAt), JSON.stringify(toClient?.recipients));
+// demo-job-03 was requested by Taylor, Example Compute's team member, so its status email goes to Taylor
+const toClient = emailTo('taylor@example-compute.example');
+check('logged email shows the client persona by name and address', toClient?.recipients?.[0]?.name === 'Taylor Example (Demo)' && toClient?.recipientUids?.includes('demo-client-team-member') && Boolean(toClient?.createdAt), JSON.stringify(toClient?.recipients));
 const toNoc = emailTo('noc@placeholder-colo.example');
 check('logged email keeps a recipient with no app account', toNoc?.recipients?.[0]?.name === '' && toNoc?.recipientUids?.length === 0, JSON.stringify(toNoc?.recipients));
 const pushToTech = logged.find((e) => e.channel === 'push' && e.summary.includes('Job update: Dispatched') && e.recipients?.some((r) => r.email === 'consultant@sv-demo.example'));

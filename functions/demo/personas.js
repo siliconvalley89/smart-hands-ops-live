@@ -45,6 +45,30 @@ const PERSONAS = Object.freeze({
     label: 'Client, Example Compute',
     description: 'Client portal for Example Compute Co. (Demo): jobs, sign-off, invoices and online payment.',
   }),
+  // Two more people at Example Compute, so the demo shows a company whose people share its jobs:
+  // a second manager, and a team member who can't sign off, accept quotes or pay.
+  clientTeamManager: Object.freeze({
+    uid: 'demo-client-team-manager',
+    email: 'jamie@example-compute.example',
+    displayName: 'Jamie Example (Demo)',
+    role: 'client',
+    companyId: 'demo-company-example',
+    companyName: 'Example Compute Co. (Demo)',
+    companyAccess: 'manager',
+    label: 'Client, Example Compute (2nd manager)',
+    description: "Casey's co-manager at Example Compute Co. (Demo): the same company jobs, invoices and approvals.",
+  }),
+  clientTeamMember: Object.freeze({
+    uid: 'demo-client-team-member',
+    email: 'taylor@example-compute.example',
+    displayName: 'Taylor Example (Demo)',
+    role: 'client',
+    companyId: 'demo-company-example',
+    companyName: 'Example Compute Co. (Demo)',
+    companyAccess: 'member',
+    label: 'Client, Example Compute (team member)',
+    description: 'Sees every Example Compute job, photo and chat and can request work or a new time, but cannot sign off, accept quotes, see invoices or pay.',
+  }),
   // A second client company, to show that each client portal sees only its own jobs.
   clientSample: Object.freeze({
     uid: 'demo-client-sample',
