@@ -2,7 +2,7 @@ import { doc, updateDoc } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import { db, auth } from '../firebase';
 import { Wrench, Clock, MapPin, Trash2, List, CheckCircle, Plus, FileText, Shield, Download } from 'lucide-react';
-import { formatSchedule, getJobStatusLabel } from '../lib/jobTime';
+import { formatSchedule, getJobStatusLabel, isJobMovable } from '../lib/jobTime';
 import { formatPacific } from '../lib/pacificTime';
 import { downloadInvoice } from '../lib/invoice';
 import { calcInvoiceTotal } from '../lib/invoiceTotals';
@@ -14,6 +14,7 @@ import TechNameWithPhoto from './TechNameWithPhoto';
 import JobMedia from './JobMedia';
 import PayBalanceButton from './PayBalanceButton';
 import RescheduleRequestForm from './RescheduleRequestForm';
+import JobReschedule from './JobReschedule';
 import JobMessages from './JobMessages';
 import useMessageReads from '../hooks/useMessageReads';
 import { canUseClientThread, canUseJobThread, hasUnreadClientMessages, hasUnreadMessages } from '../lib/messages';
@@ -76,6 +77,7 @@ export default function ActiveJobs({
   handleClientSignoff,
   adminSignOffWork,
   handleDelete,
+  onRescheduleJob,
 }) {
   const [now, setNow] = useState(() => Date.now());
   const messageReads = useMessageReads(canUseJobThread(profile?.role) || canUseClientThread(profile?.role) ? (profile?.uid || profile?.id) : null);
@@ -236,6 +238,11 @@ export default function ActiveJobs({
                       <div>
                         <div className="text-slate-400 text-sm mt-3">Scheduled for</div>
                         <div className="text-amber-300 text-sm font-semibold">{formatSchedule(job)}</div>
+                      </div>
+                    )}
+                    {canStaffManage && onRescheduleJob && isJobMovable(job) && (
+                      <div className="mt-2 flex justify-end">
+                        <JobReschedule job={job} onReschedule={onRescheduleJob} />
                       </div>
                     )}
                     <div className="text-slate-400 text-sm mt-3">Created</div>

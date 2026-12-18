@@ -14,6 +14,7 @@ import {
 } from 'firebase/auth';
 import logoPath from './assets/sv-smart-dispatch-logo.jpg';
 import { isJobDispatched, isJobAssigned, isJobMovable, findTechConflict, conflictMessage, getJobWindow, JOB_WINDOW_MS } from './lib/jobTime';
+import { rescheduleProblem } from './lib/reschedule';
 import { addPacificDays, formatPacific, pacificDayOf, pacificInputToMillis, pacificMinuteMs } from './lib/pacificTime';
 import { calculateDistanceMiles } from './lib/geo';
 import { geocodeAddress } from './lib/geocode';
@@ -1003,18 +1004,22 @@ function App() {
     }
   };
 
+  // Moves a job to a new start time, and to another tech when techEmail differs; a job with no tech keeps none
   const moveJobOnBoard = async (job, { techEmail, startMs }) => {
     if (!isJobMovable(job)) return `${job.status} jobs cannot be moved on the schedule.`;
-    const tech = techs.find((item) => item.email === techEmail);
-    if (!tech) return 'Technician not found.';
+    const tech = techEmail ? techs.find((item) => item.email === techEmail) : null;
+    if (techEmail && !tech) return 'Technician not found.';
+    if (!tech && job.assignedTechEmail) return 'Choose a tech.';
 
     const currentWindow = getJobWindow(job);
+    const sameTech = !tech || job.assignedTechEmail === tech.email;
+    if (sameTech && currentWindow && currentWindow.start === startMs) return '';
+    const problem = rescheduleProblem(startMs);
+    if (problem) return problem;
+
     const durationMs = currentWindow ? currentWindow.end - currentWindow.start : JOB_WINDOW_MS;
     const endMs = startMs + durationMs;
-    const sameTech = job.assignedTechEmail === tech.email;
-    if (sameTech && currentWindow && currentWindow.start === startMs) return '';
-
-    const conflict = findTechConflict({ ...job, scheduledFor: startMs, scheduledEnd: endMs }, tech.email, jobs);
+    const conflict = tech ? findTechConflict({ ...job, scheduledFor: startMs, scheduledEnd: endMs }, tech.email, jobs) : null;
     if (conflict) return conflictMessage(tech.name, conflict);
 
     try {
@@ -1570,6 +1575,7 @@ function App() {
           handleClientSignoff={handleClientSignoff}
           adminSignOffWork={adminSignOffWork}
           handleDelete={handleDelete}
+          onRescheduleJob={moveJobOnBoard}
         />
         )}
 
