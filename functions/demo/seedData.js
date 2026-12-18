@@ -72,8 +72,9 @@ const HOURLY_RATE = 150;
 
 const at = (nowMs, offsetMs) => new Date(nowMs + offsetMs);
 
-function job({ id, nowMs, clientKey, status, techKey, task, details = '', serialNumber = '', createdOffset, scheduledOffset, durationHours = 2, extra = {} }) {
-  const client = CLIENTS[clientKey];
+// requestedBy names the client persona who asked for the work, when it isn't the company's main contact
+function job({ id, nowMs, clientKey, requestedBy, status, techKey, task, details = '', serialNumber = '', createdOffset, scheduledOffset, durationHours = 2, extra = {} }) {
+  const client = requestedBy ? { ...CLIENTS[clientKey], clientEmail: PERSONAS[requestedBy].email } : CLIENTS[clientKey];
   const tech = techKey ? TECHS[techKey] : null;
   const scheduledFor = at(nowMs, scheduledOffset);
   return {
@@ -138,12 +139,12 @@ function buildJobs(nowMs) {
     job({ id: 'demo-job-13', nowMs, clientKey: 'placeholder', status: 'Pending', task: 'Urgent: replace failed fan tray on core router', details: 'Router is running hot; spare fan tray is in the cage locker.', createdOffset: -25 * MIN, scheduledOffset: 1 * DAY, extra: { createdByRole: 'client', updatedBy: CLIENTS.placeholder.clientEmail, urgency: 'Urgent' } }),
 
     // Assigned / dispatched / en route / on site.
-    job({ id: 'demo-job-03', nowMs, clientKey: 'example', status: 'Assigned', techKey: 'riley', task: 'Replace failed PSU on storage array', serialNumber: SHARED_SERIAL, createdOffset: -1 * DAY, scheduledOffset: 1 * DAY }),
+    job({ id: 'demo-job-03', nowMs, clientKey: 'example', requestedBy: 'clientTeamMember', status: 'Assigned', techKey: 'riley', task: 'Replace failed PSU on storage array', serialNumber: SHARED_SERIAL, createdOffset: -1 * DAY, scheduledOffset: 1 * DAY }),
     job({ id: 'demo-job-14', nowMs, clientKey: 'sample', status: 'Assigned', techKey: 'drew', task: 'Install structured cabling for new cage row D', details: 'From accepted quote demo-quote-03.', createdOffset: -3 * DAY, scheduledOffset: 2 * DAY + 3 * HOUR, durationHours: 6, extra: { quoteId: 'demo-quote-03' } }),
     job({ id: 'demo-job-15', nowMs, clientKey: 'placeholder', status: 'Assigned', techKey: 'morgan', task: 'Firmware audit on 12 switches', serialNumber: SECOND_SERIAL, createdOffset: -2 * DAY, scheduledOffset: 5 * DAY, durationHours: 3 }),
     job({ id: 'demo-job-04', nowMs, clientKey: 'placeholder', status: 'Dispatched', techKey: 'morgan', task: 'Rack and stack 4 GPU servers', details: 'Two-person lift required. Rails in box 3.', createdOffset: -2 * DAY, scheduledOffset: 3 * HOUR, durationHours: 4 }),
     job({ id: 'demo-job-16', nowMs, clientKey: 'sample', status: 'Dispatched', techKey: 'drew', task: 'Swap failed drive in backup appliance', createdOffset: -1 * DAY, scheduledOffset: 6 * HOUR }),
-    job({ id: 'demo-job-05', nowMs, clientKey: 'example', status: 'En Route', techKey: 'morgan', task: 'Swap 10G optics on core switch', createdOffset: -1 * DAY, scheduledOffset: 30 * MIN }),
+    job({ id: 'demo-job-05', nowMs, clientKey: 'example', requestedBy: 'clientTeamManager', status: 'En Route', techKey: 'morgan', task: 'Swap 10G optics on core switch', createdOffset: -1 * DAY, scheduledOffset: 30 * MIN }),
     // Drew stays free for the next couple of hours, so a request created live gets auto-assigned.
     job({ id: 'demo-job-17', nowMs, clientKey: 'placeholder', status: 'Assigned', techKey: 'drew', task: 'Reseat PDU and verify A/B power', createdOffset: -20 * HOUR, scheduledOffset: 2 * DAY + 2 * HOUR }),
     // On site with only a "before" photo: the Technician role must add an "after" photo to check out.
@@ -227,6 +228,11 @@ const CLIENT_MESSAGES = {
   'demo-job-03': [
     ['client', 'Can the technician arrive after 10am? Our NOC handover runs until then.', -20 * HOUR],
     ['admin', 'No problem. Riley is scheduled for after 10am and will call on arrival.', -19 * HOUR],
+    ['clientTeamMember', "I'll meet Riley at the loading dock and walk them to the cage.", -18 * HOUR],
+  ],
+  'demo-job-05': [
+    ['clientTeamManager', 'Please check in at the security desk first; badges are waiting under Example Compute.', -2 * HOUR],
+    ['admin', 'Will do. Morgan is on the way and has been told to check in at security.', -90 * MIN],
   ],
   'demo-job-09': [
     ['admin', 'Friendly reminder: this invoice is past due. Remaining balance is $150.00.', -5 * DAY],
@@ -293,7 +299,8 @@ function buildContracts(nowMs) {
 function buildRescheduleRequests(nowMs) {
   return [
     // Open: an admin can approve or decline it live.
-    { id: 'demo-reschedule-01', data: { jobId: 'demo-job-03', ...companyOf(CLIENTS.example), clientEmail: CLIENTS.example.clientEmail, note: 'Could we move this to Thursday morning? Our change window moved.', preferredFor: at(nowMs, 3 * DAY), status: 'Open', createdAt: at(nowMs, -2 * HOUR), createdBy: CLIENTS.example.clientEmail } },
+    // Asked by Taylor, the team member: anyone at the company can ask for a new time
+    { id: 'demo-reschedule-01', data: { jobId: 'demo-job-03', ...companyOf(CLIENTS.example), clientEmail: PERSONAS.clientTeamMember.email, note: 'Could we move this to Thursday morning? Our change window moved.', preferredFor: at(nowMs, 3 * DAY), status: 'Open', createdAt: at(nowMs, -2 * HOUR), createdBy: PERSONAS.clientTeamMember.email } },
     { id: 'demo-reschedule-02', data: { jobId: 'demo-job-14', ...companyOf(CLIENTS.sample), clientEmail: CLIENTS.sample.clientEmail, note: 'Please start one hour later so our escort is available.', preferredFor: at(nowMs, 2 * DAY + 3 * HOUR), status: 'Approved', createdAt: at(nowMs, -2 * DAY), createdBy: CLIENTS.sample.clientEmail, resolvedAt: at(nowMs, -2 * DAY + 2 * HOUR), resolvedBy: PERSONAS.adminAssistant.email } },
     { id: 'demo-reschedule-03', data: { jobId: 'demo-job-01', ...companyOf(CLIENTS.sample), clientEmail: CLIENTS.sample.clientEmail, note: 'Can this happen over the weekend instead?', status: 'Declined', createdAt: at(nowMs, -2 * HOUR - 30 * MIN), createdBy: CLIENTS.sample.clientEmail, resolvedAt: at(nowMs, -2 * HOUR), resolvedBy: PERSONAS.admin.email } },
   ];
@@ -368,7 +375,8 @@ function buildDemoData(nowMs = Date.now()) {
   }
 
   const users = Object.values(PERSONAS).map((persona) => ({ uid: persona.uid, data: personaProfile(persona) }));
-  const companies = Object.values(PERSONAS).filter((persona) => persona.companyId).map(({ companyId, companyName }) => ({
+  const companyPersonas = Object.values(PERSONAS).filter((persona, index, all) => persona.companyId && all.findIndex((other) => other.companyId === persona.companyId) === index);
+  const companies = companyPersonas.map(({ companyId, companyName }) => ({
     id: companyId,
     data: { name: companyName, nameKey: companyName.toLowerCase(), createdBy: PERSONAS.admin.email, createdAt: at(nowMs, -90 * DAY) },
   }));

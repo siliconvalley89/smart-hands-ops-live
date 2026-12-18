@@ -78,9 +78,12 @@ describe('lockout', () => {
 });
 
 describe('personas', () => {
-  it('offers six personas covering every role, with two separate clients', () => {
-    expect(PERSONA_KEYS).toEqual(['admin', 'adminAssistant', 'tech', 'seniorConsultant', 'client', 'clientSample']);
-    expect(PERSONA_KEYS.map((key) => PERSONAS[key].role)).toEqual(['admin', 'adminAssistant', 'tech', 'seniorConsultant', 'client', 'client']);
+  it('offers eight personas covering every role, with two client companies, one of three people', () => {
+    expect(PERSONA_KEYS).toEqual(['admin', 'adminAssistant', 'tech', 'seniorConsultant', 'client', 'clientTeamManager', 'clientTeamMember', 'clientSample']);
+    expect(PERSONA_KEYS.map((key) => PERSONAS[key].role)).toEqual(['admin', 'adminAssistant', 'tech', 'seniorConsultant', 'client', 'client', 'client', 'client']);
+    expect(['client', 'clientTeamManager', 'clientTeamMember'].map((key) => PERSONAS[key].companyId)).toEqual(Array(3).fill(PERSONAS.client.companyId));
+    expect(PERSONAS.clientTeamMember.companyAccess).toBe('member');
+    expect(PERSONAS.clientSample.companyId).not.toBe(PERSONAS.client.companyId);
     expect(new Set(PERSONA_UIDS).size).toBe(PERSONA_KEYS.length);
     expect(new Set(PERSONA_KEYS.map((key) => PERSONAS[key].email)).size).toBe(PERSONA_KEYS.length);
   });

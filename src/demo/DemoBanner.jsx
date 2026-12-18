@@ -28,7 +28,7 @@ export default function DemoBanner() {
     try {
       const { claims } = await user.getIdTokenResult();
       setRole(claims.role || null);
-      // Set by demoSignIn; two personas can share a role (the two clients).
+      // Set by demoSignIn; several personas share the client role.
       setPersonaKey(claims.demoPersona || null);
     } catch {
       clear();

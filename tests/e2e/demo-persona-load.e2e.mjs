@@ -35,9 +35,11 @@ const callable = async (fn, data, idToken) => (await fetch(`${FN}/${fn}`, {
 })).json();
 const tokenFor = async (persona) => (await callable('demoSignIn', { accessCode: ACCESS_CODE, persona })).result?.token;
 
-const PERSONAS = { admin: 'admin', adminAssistant: 'adminAssistant', tech: 'tech', seniorConsultant: 'seniorConsultant', client: 'client', clientSample: 'client' };
-const EMAILS = { admin: 'admin@sv-demo.example', adminAssistant: 'assistant@sv-demo.example', tech: 'tech@sv-demo.example', seniorConsultant: 'consultant@sv-demo.example', client: 'client@sv-demo.example', clientSample: 'ops@sample-ridge.example' };
-const COMPANIES = { client: 'demo-company-example', clientSample: 'demo-company-sample' };
+const PERSONAS = { admin: 'admin', adminAssistant: 'adminAssistant', tech: 'tech', seniorConsultant: 'seniorConsultant', client: 'client', clientTeamManager: 'client', clientTeamMember: 'client', clientSample: 'client' };
+const EMAILS = { admin: 'admin@sv-demo.example', adminAssistant: 'assistant@sv-demo.example', tech: 'tech@sv-demo.example', seniorConsultant: 'consultant@sv-demo.example', client: 'client@sv-demo.example', clientTeamManager: 'jamie@example-compute.example', clientTeamMember: 'taylor@example-compute.example', clientSample: 'ops@sample-ridge.example' };
+const COMPANIES = { client: 'demo-company-example', clientTeamManager: 'demo-company-example', clientTeamMember: 'demo-company-example', clientSample: 'demo-company-sample' };
+// Team members don't see money, so the app attaches no billing listeners for them
+const TEAM_MEMBERS = ['clientTeamMember'];
 const isField = (role) => role === 'tech' || role === 'seniorConsultant';
 
 let appCount = 0;
@@ -80,7 +82,7 @@ async function attachLikeApp(db, personaKey) {
     });
   }
   const detailIds = [...new Set([...openIds, ...completedIds])];
-  const hasBilling = role === 'admin' || role === 'client';
+  const hasBilling = role === 'admin' || (role === 'client' && !TEAM_MEMBERS.includes(personaKey));
   for (const jobId of detailIds) {
     unsubs.push(onSnapshot(collection(db, 'jobs', jobId, 'consumables'), () => {}, fail(`consumables ${jobId}`)));
     if (hasBilling) {
@@ -97,7 +99,7 @@ const bannerErrors = (errors) => billingErrors(errors).filter((e) => billingErro
 
 // Bootstrap the demo data.
 const unlocked = await callable('demoSignIn', { accessCode: ACCESS_CODE });
-check('demo unlocked and seeded', unlocked.result?.personas?.length === 6);
+check('demo unlocked and seeded', unlocked.result?.personas?.length === 8);
 await sleep(3000);
 
 async function loadEveryPersona(label) {

@@ -1821,7 +1821,7 @@ if (isDemo()) {
     const persona = PERSONAS[parsed.persona];
     // Covers personas added after the last reset (the next reset recreates them anyway).
     await ensurePersonaReady({ db, auth: getAuth(), persona });
-    // demoPersona lets the banner tell personas that share a role (two clients) apart.
+    // demoPersona lets the banner tell personas that share a role (the clients) apart.
     return { token: await getAuth().createCustomToken(persona.uid, { demoPersona: parsed.persona }) };
   });
 

@@ -65,7 +65,7 @@ await db.doc('jobs/pat-earlier').set({ client: 'Pat', clientEmail: 'pat@example-
 await admin.call('createStaffAccount', { email: 'Pat@Example-Compute.example', password: PASSWORD, name: 'Pat Manager', role: 'client', companyName: 'example compute co. (demo)', companyAccess: 'manager' });
 await admin.call('createStaffAccount', { email: 'lee@example-compute.example', password: PASSWORD, name: 'Lee Member', role: 'client', companyName: COMPANY_NAME, companyAccess: 'member' });
 check('both joined the existing company, not a duplicate', (await db.collection('companies').get()).size === 2
-  && (await db.collection('users').where('companyId', '==', COMPANY).get()).size === 3);
+  && (await db.collection('users').where('companyId', '==', COMPANY).get()).size === 5); // Casey, Jamie and Taylor are seeded
 check('work Pat requested before having a login joined the company', (await job('pat-earlier')).companyId === COMPANY);
 
 // Older data: a login and its records saved with capitals or stray spaces, as typed.
@@ -93,14 +93,17 @@ const signIn = async (s, email) => {
 const pat = session('pat');
 const lee = session('lee');
 const other = session('other');
+const taylor = session('taylor');
 await signIn(pat, 'pat@example-compute.example');
 const leeUid = await signIn(lee, 'lee@example-compute.example');
 await persona(other, 'clientSample');
+await persona(taylor, 'clientTeamMember');
 
 // 2. Shared jobs
 const open = async (s) => (await getDocsFromServer(query(collection(s.store, 'jobs'), where('companyId', '==', COMPANY), where('status', '!=', 'Completed')))).docs.map((d) => d.id).sort();
 const [patJobs, leeJobs] = [await open(pat), await open(lee)];
 check('Pat and Lee see the same company jobs', patJobs.length > 1 && patJobs.includes('pat-earlier') && patJobs.includes('demo-job-07') && JSON.stringify(patJobs) === JSON.stringify(leeJobs), patJobs.join(', '));
+check('the seeded team member persona sees the same company jobs', JSON.stringify(await open(taylor)) === JSON.stringify(patJobs));
 check('another company cannot list or open them', await denied(open(other)) && await denied(getDocFromServer(doc(other.store, 'jobs/demo-job-07'))));
 
 // 3. A team member cannot approve, pay or see money
@@ -137,7 +140,7 @@ check('the payment and the audit log name Pat', payment?.paidBy === 'pat@example
 // 5. Staff replies reach the whole company
 await db.collection('jobs/demo-job-07/clientMessages').add({ text: 'All done, thanks.', authorEmail: 'admin@sv-demo.example', authorName: 'Avery', authorRole: 'admin', createdAt: new Date() });
 const pushes = await until(async () => (await db.collection('demoOutbox').where('channel', '==', 'push').get()).docs.map((d) => d.data()).filter((entry) => entry.recipientUids.includes(leeUid)), (found) => found.length > 0);
-check('a staff reply notifies all three people', pushes.some((entry) => entry.recipientUids.length === 3), JSON.stringify(pushes.map((e) => e.recipients?.map((r) => r.name))));
+check('a staff reply notifies all five people', pushes.some((entry) => entry.recipientUids.length === 5), JSON.stringify(pushes.map((e) => e.recipients?.map((r) => r.name))));
 
 // 6. Changing access
 check('only an admin can change companies', await denied(pat.call('setClientCompany', { uid: leeUid, companyName: COMPANY_NAME, companyAccess: 'manager' })));
