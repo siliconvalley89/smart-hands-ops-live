@@ -6,7 +6,7 @@ The deploy workflows are keyless: GitHub's OIDC token is exchanged for a deploy 
 |---|---|---|---|
 | `pr-checks.yml` | Every pull request into `main` (required check); also called by both deploy workflows | none | nothing |
 | `deploy-demo.yml` | Every push to `main` (and manual) | `demo` | `hosting:demo,functions,firestore,storage` to `sv-smart-aide-demo` |
-| `deploy-production.yml` | Manual only, from `main`, typing `deploy production` | `production` (required reviewers) | `functions,firestore:rules,firestore:indexes,hosting:prod` (or hosting / functions only) to `smart-hands-live` |
+| `deploy-production.yml` | Manual only, from `main`, typing `deploy production` | `production` (required reviewers) | `functions,firestore:rules,firestore:indexes,storage,hosting:prod` (or hosting / functions only) to `smart-hands-live` |
 
 Both deploy jobs run the full PR checks first, rebuild the bundle, run the bundle-isolation check on exactly what they deploy, check that their settings point at the right project, and finish with a smoke test.
 
@@ -19,7 +19,7 @@ Copy `scripts/ci/setup-github-deploy.sh` into Cloud Shell and run `bash setup-gi
 - `roles/iam.workloadIdentityUser` on that account for `repo:siliconvalley89/smart-hands-ops-live:environment:<env>` only;
 - `roles/iam.serviceAccountUser` on the functions runtime account and on the App Engine default account (`<project>@appspot.gserviceaccount.com`, if it exists) only. `firebase deploy` checks actAs on the App Engine account before any functions deploy, even for 2nd gen functions.
 
-Roles granted (each in its own project): Firebase Hosting Admin, Cloud Functions Admin, Cloud Run Admin, Cloud Scheduler Admin, Firebase Rules Admin, Cloud Datastore Index Admin (the CLI checks index permissions for any `firestore` target, including `firestore:rules` alone), Secret Manager Viewer (cannot read secret values), Artifact Registry Reader, Firebase Viewer, Service Usage Consumer; demo also gets Cloud Storage for Firebase Viewer. The script ends by listing which deploy accounts appear in each project's IAM policy: each project must show only its own.
+Roles granted (each in its own project): Firebase Hosting Admin, Cloud Functions Admin, Cloud Run Admin, Cloud Scheduler Admin, Firebase Rules Admin, Cloud Datastore Index Admin (the CLI checks index permissions for any `firestore` target, including `firestore:rules` alone), Secret Manager Viewer (cannot read secret values), Artifact Registry Reader, Firebase Viewer, Service Usage Consumer; both environments also need Cloud Storage for Firebase Viewer to discover the default bucket when deploying Storage rules. If the existing production deploy account was created without that role, an administrator must grant `roles/firebasestorage.viewer` on `smart-hands-live` to `github-deploy-prod@smart-hands-live.iam.gserviceaccount.com` before approving the deployment. The script ends by listing which deploy accounts appear in each project's IAM policy: each project must show only its own.
 
 Also once, for production (asks to confirm):
 

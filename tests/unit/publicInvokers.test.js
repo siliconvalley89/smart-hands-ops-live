@@ -16,6 +16,7 @@ const ON_CALL = [
   'acceptQuote',
   'createPaymentCheckout',
   'createStaffAccount',
+  'deleteJobAttachment', // admin role, verifies the attachment object path
   'deleteStaffAccount',
   'demoSignIn', // demo project only: shared access code + per-IP lockout
   'getInvoicePdf',
@@ -23,6 +24,7 @@ const ON_CALL = [
   'resendInvoiceEmail',
   'resetDemoData', // demo project only: admin role
   'setClientCompany', // admin role
+  'updateActiveJobClient', // admin role, validated client/company pair
 ];
 
 describe('HTTP and callable function invokers', () => {

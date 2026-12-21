@@ -1,8 +1,8 @@
 import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { db, storage, auth, functions } from './firebase';
 import { httpsCallable } from 'firebase/functions';
-import { collection, deleteDoc, deleteField, doc, updateDoc, setDoc, writeBatch, getDoc } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { collection, deleteDoc, deleteField, doc, updateDoc, setDoc, writeBatch, getDoc, serverTimestamp } from 'firebase/firestore';
+import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import {
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
@@ -19,9 +19,10 @@ import { addPacificDays, formatPacific, pacificDayOf, pacificInputToMillis, paci
 import { calculateDistanceMiles } from './lib/geo';
 import { geocodeAddress } from './lib/geocode';
 import { normalizeEmail, signedInEmail } from './lib/emails';
-import { canSeeBilling, clientCanApprove, clientScope } from './lib/clientAccess';
+import { canSeeBilling, clientCanApprove, clientScope, companyCounts } from './lib/clientAccess';
 import { smsConsentRecord } from './lib/smsConsent';
-import { MAX_ATTACHMENT_BYTES, ATTACHMENT_ACCEPT, PHOTO_MAX_DIMENSION, PHOTO_JPEG_QUALITY, downloadPhotoFile, fileToSquareDataUrl, compressPhotoForUpload } from './lib/media';
+import { PHOTO_MAX_DIMENSION, PHOTO_JPEG_QUALITY, downloadPhotoFile, fileToSquareDataUrl, compressPhotoForUpload } from './lib/media';
+import { attachmentType, canUploadJobAttachment } from './lib/attachments';
 import { prepareBadge, generateBadgePdf } from './lib/badge';
 import { uploadInvoicePdf } from './lib/invoice';
 import useAuthProfile from './hooks/useAuthProfile';
@@ -804,34 +805,35 @@ function App() {
   const handleAttachmentUpload = async (event, job) => {
     const files = Array.from(event.target.files || []);
     event.target.value = '';
-    if (!files.length) return;
-    const tooBig = files.filter((f) => f.size >= MAX_ATTACHMENT_BYTES);
-    const valid = files.filter((f) => f.size < MAX_ATTACHMENT_BYTES);
-    if (tooBig.length) setAppError(`Skipped ${tooBig.length} file(s) over 10 MB.`);
-    if (!valid.length) return;
+    if (!files.length || uploadingFilesId || !firebaseUser || !canUploadJobAttachment(job, profile, firebaseUser.email)) return;
+    setAppError('');
+    const valid = files.map((file) => ({ file, type: attachmentType(file) })).filter(({ type }) => type);
+    let failures = files.length - valid.length;
     try {
       setUploadingFilesId(job.id);
-      const results = await Promise.allSettled(valid.map(async (file, i) => {
-        const safeName = file.name.replace(/[^\w.-]/g, '_');
-        const storageRef = ref(storage, `jobs/${job.id}/file-${Date.now()}-${i}-${safeName}`);
-        await uploadBytes(storageRef, file);
-        return {
-          name: file.name, url: await getDownloadURL(storageRef), path: storageRef.fullPath, size: file.size, type: file.type || '',
-        };
-      }));
-      results.forEach((r) => { if (r.status === 'rejected') console.error('File upload failed', { jobId: job.id, code: r.reason?.code, message: r.reason?.message, reason: r.reason }); });
-      const uploaded = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
-      if (uploaded.length) {
-        const batch = writeBatch(db);
-        for (const item of uploaded) {
-          batch.set(doc(collection(db, 'jobs', job.id, 'files')), { ...item, uploadedAt: new Date(), uploadedBy: firebaseUser.email });
+      // Separate records per file so a failed upload does not hide successful ones.
+      for (const { file, type } of valid) {
+        try {
+          const item = doc(collection(db, 'jobs', job.id, 'files'));
+          const storageRef = ref(storage, `jobs/${job.id}/attachments/${firebaseUser.uid}/${item.id}`);
+          await uploadBytes(storageRef, file, { contentType: type, contentDisposition: 'attachment' });
+          try {
+            await setDoc(item, {
+              name: file.name, path: storageRef.fullPath, size: file.size, type,
+              uploadedAt: serverTimestamp(), uploadedBy: firebaseUser.email,
+              uploaderUid: firebaseUser.uid, uploaderRole: profile.role,
+            });
+          } catch (error) {
+            // Storage permits an uploader to discard an unregistered object only.
+            await deleteObject(storageRef).catch(() => {});
+            throw error;
+          }
+        } catch (error) {
+          failures++;
+          console.error('File upload failed', error.code || error.message);
         }
-        await batch.commit();
       }
-      if (uploaded.length < valid.length) setAppError(`${valid.length - uploaded.length} file(s) failed to upload.`);
-    } catch (error) {
-      console.error('File upload failed', error);
-      setAppError('File upload failed.');
+      if (failures) setAppError(`${failures} file(s) could not be uploaded. Use a supported document/image type under 25 MB, and check that the job is still open.`);
     } finally {
       setUploadingFilesId(null);
     }
@@ -840,7 +842,8 @@ function App() {
   const deleteAttachment = async (job, file) => {
     if (!(await askConfirm(`Delete "${file.name}"? This action cannot be undone.`))) return;
     try {
-      await deleteDoc(doc(db, 'jobs', job.id, 'files', file.id));
+      if (file.uploaderUid) await httpsCallable(functions, 'deleteJobAttachment')({ jobId: job.id, fileId: file.id });
+      else await deleteDoc(doc(db, 'jobs', job.id, 'files', file.id));
     } catch (error) {
       console.error('Delete file failed', error);
       setAppError('Unable to delete file.');
@@ -908,12 +911,18 @@ function App() {
     if (!edits || Object.keys(edits).length === 0) { setEditingJobId(null); return; }
     try {
       const changes = 'clientEmail' in edits ? { ...edits, clientEmail: normalizeEmail(edits.clientEmail) } : edits;
-      await updateDoc(doc(db, 'jobs', job.id), { ...changes, updatedAt: new Date(), updatedBy: firebaseUser?.email });
+      if ('clientEmail' in changes || 'companyName' in changes) {
+        if (!(await askConfirm('Changing the client email or company can change who has access to this job and its documents. Confirm the intended client before saving.', 'Save client details'))) return;
+        await httpsCallable(functions, 'updateActiveJobClient')({ jobId: job.id, changes });
+      } else {
+        await updateDoc(doc(db, 'jobs', job.id), { ...changes, updatedAt: new Date(), updatedBy: firebaseUser?.email });
+      }
+      setAppError('');
       setEditingJobId(null);
       setJobEdits((prev) => { const next = { ...prev }; delete next[job.id]; return next; });
     } catch (error) {
       console.error('Save job edits failed', error);
-      setAppError('Unable to save job edits.');
+      setAppError(error.message || 'Unable to save job edits.');
     }
   };
 
@@ -1035,6 +1044,22 @@ function App() {
     } catch (error) {
       console.error('Schedule move failed', error);
       return 'Unable to move this job.';
+    }
+  };
+
+  const saveActiveSchedule = async (job, { startMs, endMs }) => {
+    if (!['admin', 'adminAssistant'].includes(profile.role) || job.status === 'Completed' || job.invoiceSent) return 'Only staff can change the schedule of an open, uninvoiced job.';
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 'End time must be later than start time.';
+    const conflict = findTechConflict({ ...job, scheduledFor: startMs, scheduledEnd: endMs }, job.assignedTechEmail, jobs);
+    if (conflict) return conflictMessage(job.assignedTechName || 'The technician', conflict);
+    try {
+      await updateDoc(doc(db, 'jobs', job.id), {
+        scheduledFor: new Date(startMs), scheduledEnd: new Date(endMs), updatedAt: new Date(), updatedBy: firebaseUser.email,
+      });
+      return '';
+    } catch (error) {
+      console.error('Schedule update failed', error);
+      return 'Unable to save the job schedule.';
     }
   };
 
@@ -1575,7 +1600,8 @@ function App() {
           handleClientSignoff={handleClientSignoff}
           adminSignOffWork={adminSignOffWork}
           handleDelete={handleDelete}
-          onRescheduleJob={moveJobOnBoard}
+          onRescheduleJob={saveActiveSchedule}
+          companies={companyCounts(users)}
         />
         )}
 

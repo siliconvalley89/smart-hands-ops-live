@@ -2,7 +2,7 @@
 import { signedInEmail } from './emails';
 
 export const COMPANY_ACCESS_LABELS = { manager: 'Manager', member: 'Team member' };
-export const COMPANY_ACCESS_HINT = 'Managers can sign off work, accept quotes, pay and see invoices. Team members can view jobs and photos, chat, and request work or a new time.';
+export const COMPANY_ACCESS_HINT = 'Managers can sign off work, accept quotes, pay and see invoices. Team members can view jobs and photos, upload job documents, chat, and request work or a new time.';
 
 // The field and value that select a client's records: their company's, or their own without one.
 export const clientScope = (profile, firebaseUser) => (profile?.companyId

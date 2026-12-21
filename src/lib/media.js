@@ -1,10 +1,10 @@
 import { ref, getBlob } from 'firebase/storage';
 import { storage } from '../firebase';
 
-export const downloadPhotoFile = async (url) => {
-  const photoRef = ref(storage, url);
-  const blob = await getBlob(photoRef);
-  const fileName = photoRef.name || 'job-photo.jpg';
+export const downloadStorageFile = async (path, name) => {
+  const fileRef = ref(storage, path);
+  const blob = await getBlob(fileRef);
+  const fileName = name || fileRef.name || 'job-file';
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = objectUrl;
@@ -15,10 +15,10 @@ export const downloadPhotoFile = async (url) => {
   setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 };
 
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const downloadPhotoFile = (url) => downloadStorageFile(url);
+
 export const PHOTO_MAX_DIMENSION = 1600;
 export const PHOTO_JPEG_QUALITY = 0.8;
-export const ATTACHMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.xlsm,.csv,.ppt,.pptx,.txt,.zip,image/*';
 
 export const formatFileSize = (bytes) => {
   if (!bytes) return '';

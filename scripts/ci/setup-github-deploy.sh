@@ -28,9 +28,6 @@ COMMON_ROLES=(
   roles/serviceusage.serviceUsageConsumer  # check required APIs are enabled
   roles/datastore.indexAdmin         # firebase deploy checks datastore.indexes.* for any firestore target,
                                      # including production's firestore:rules-only deploy
-)
-# Extra roles only the demo deploy needs (it also deploys Storage rules):
-DEMO_EXTRA_ROLES=(
   roles/firebasestorage.viewer       # find the default bucket for storage.rules
 )
 
@@ -97,7 +94,7 @@ setup_project() {
   echo "    GCP_DEPLOY_SERVICE_ACCOUNT     = ${sa}"
 }
 
-setup_project sv-smart-aide-demo demo github-deploy-demo "${COMMON_ROLES[@]}" "${DEMO_EXTRA_ROLES[@]}"
+setup_project sv-smart-aide-demo demo github-deploy-demo "${COMMON_ROLES[@]}"
 setup_project smart-hands-live production github-deploy-prod "${COMMON_ROLES[@]}"
 
 echo

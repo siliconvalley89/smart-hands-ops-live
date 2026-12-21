@@ -3,7 +3,7 @@ import { Mail, Shield, Trash2 } from 'lucide-react';
 import TechNameWithPhoto from './TechNameWithPhoto';
 import CompletedJobPhotos from './CompletedJobPhotos';
 import PayBalanceButton from './PayBalanceButton';
-import { formatDate, getPhotoCount } from '../lib/jobDisplay';
+import { formatDate } from '../lib/jobDisplay';
 import { downloadInvoice } from '../lib/invoice';
 import { calcInvoiceTotal } from '../lib/invoiceTotals';
 import { getReceivableStatus } from '../lib/payments';
@@ -83,6 +83,7 @@ export default function CompletedJobs({
                         <span className="inline-flex rounded-full px-3 py-1 bg-emerald-500/10 text-emerald-300">{job.status}</span>
                       </div>
                       <h2 className="text-xl font-semibold text-white">{job.client}</h2>
+                      {(job.clientCompany || job.companyName) && <p className="text-sm text-slate-300 mt-1">Company: {job.clientCompany || job.companyName}</p>}
                       <p className="text-slate-400 mt-2">{job.location}</p>
                       <p className="text-slate-300 mt-3">{job.task}</p>
                       {job.serialNumber && <p className="text-slate-300 mt-2 font-mono text-sm">S/N: <span className="text-amber-300">{job.serialNumber}</span></p>}
@@ -95,9 +96,7 @@ export default function CompletedJobs({
                       <div className="text-slate-200 text-sm">{formatDate(job.completedAt || job.createdAt)}</div>
                     </div>
                   </div>
-                  {getPhotoCount(job, 'before') + getPhotoCount(job, 'after') > 0 && (
-                    <CompletedJobPhotos job={job} canDownloadPhotos={canDownloadPhotos} downloadPhotos={downloadPhotos} />
-                  )}
+                  <CompletedJobPhotos job={job} profile={profile} canDownloadPhotos={canDownloadPhotos} downloadPhotos={downloadPhotos} />
                   {canViewInvoice && (
                     <div className="mt-6 rounded-2xl bg-slate-900 p-4 border border-slate-700">
                       <div className="flex items-center justify-between text-slate-400 text-sm mb-2">

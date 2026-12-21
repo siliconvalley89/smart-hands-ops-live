@@ -1,8 +1,10 @@
 import { Download } from 'lucide-react';
 import useJobPhotos from '../hooks/useJobPhotos';
+import JobAttachments from './JobAttachments';
 
-export default function CompletedJobPhotos({ job, canDownloadPhotos, downloadPhotos }) {
-  const { photos } = useJobPhotos(job);
+export default function CompletedJobPhotos({ job, profile, canDownloadPhotos, downloadPhotos }) {
+  const { photos, files } = useJobPhotos(job);
+  if (!photos.before.length && !photos.after.length && !files.length) return null;
   return (
     <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
       {['before', 'after'].map((type) => {
@@ -35,6 +37,7 @@ export default function CompletedJobPhotos({ job, canDownloadPhotos, downloadPho
           </div>
         );
       })}
+      {files.length > 0 && <JobAttachments job={job} profile={profile} files={files} />}
     </div>
   );
 }

@@ -33,7 +33,7 @@ The build fails if the mode, `VITE_APP_ENV` and project ID don't match (`config/
 
 `.firebaserc` has no default project, so every deploy must name one. Hosting is split into a `prod` target (site `smart-hands-live`) and a `demo` target (site `sv-smart-aide-demo`), so a hosting deploy must also name its target:
 
-- Production: `npm run build && firebase deploy -P prod --only functions,firestore:rules,firestore:indexes,hosting:prod` (Storage rules changes: `firebase deploy -P prod --only storage`, by hand; the production workflow doesn't deploy them)
+- Production: `npm run build && firebase deploy -P prod --only functions,firestore:rules,firestore:indexes,storage,hosting:prod` (the production workflow includes Storage rules; see docs/ci-deploy-setup.md for the required project-scoped deploy permission)
 - Demo: `npm run build:demo && firebase deploy -P demo --only functions,firestore,storage,hosting:demo`
 
 Outside production, Cloud Functions never send email, push notifications, SMS or payments (`functions/outbound.js`); they record a simulated send in `demoOutbox` instead, with the channel, summary, timestamp and each recipient's name and address. In the demo, recipients see these as "Demo Mode" toasts and admins get a **Simulated sends** tab listing all of them (demo builds only; resets clear the log).
@@ -67,5 +67,7 @@ One-time demo project setup:
 3. In Firebase Authentication, disable the Email/Password provider: demo sign-in uses custom tokens only.
 4. Allow the demo site to download Storage files (photo downloads use direct reads, which need CORS). In Cloud Shell, from a copy of this repo:
    `gcloud storage buckets update gs://sv-smart-aide-demo.firebasestorage.app --cors-file=storage-cors.demo.json`
+
+Production document downloads use the same authenticated Storage SDK as direct photo downloads. Verify the production bucket's CORS configuration permits GET from the production hosting origin; this is bucket configuration, separate from Storage security rules. Do not use a wildcard origin.
 
 Demo builds also swap in DEMO-banded icons and a manifest named "SV Smart Aide DEMO" (regenerate the icons with `scripts/demo/make-demo-icons.ps1`), and demo invoice PDFs carry a "DEMO — NOT A REAL INVOICE" watermark with the bank block labelled as fictional. There are four client personas in two companies. Example Compute has three people who share its jobs: Casey and Jamie are managers and Taylor is a team member, so the demo shows what a team member can and can't do. Sample Ridge Labs has one person, to show that each company sees only its own jobs.

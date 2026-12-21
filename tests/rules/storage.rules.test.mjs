@@ -234,3 +234,58 @@ describe('active content and profile photos', () => {
     await assertFails(getBytes(ref(storage, 'users/tech-uid/profile-photo')));
   });
 });
+
+describe('secure job document uploads', () => {
+  const id = 'abcdefghijklmnopqrst';
+  const path = (jobId, uid) => `jobs/${jobId}/attachments/${uid}/${id}`;
+  const pdf = { contentType: 'application/pdf', contentDisposition: 'attachment' };
+  const companyUser = (uid, verified = true) => testEnv.authenticatedContext(uid, {
+    role: 'client', email: `${uid}@acme.dev`, email_verified: verified,
+  }).storage();
+  const upload = (storage, jobId, uid, data = bytes(), metadata = pdf) => uploadBytes(ref(storage, path(jobId, uid)), data, metadata);
+
+  it('manager and member upload documents on their own company job; staff and assigned technician can also upload', async () => {
+    await assertSucceeds(upload(companyUser('manager-uid'), 'job-company', 'manager-uid'));
+    await assertSucceeds(upload(companyUser('member-uid'), 'job-company', 'member-uid'));
+    await assertSucceeds(upload(staff('adminAssistant', ASSISTANT).storage(), 'job-company', 'adminAssistant-uid'));
+    await assertSucceeds(upload(staff('tech', TECH).storage(), 'job-company', 'tech-uid'));
+    await assertSucceeds(upload(staff('admin', ADMIN).storage(), 'job-company', 'admin-uid'));
+    await assertSucceeds(getBytes(ref(companyUser('member-uid'), path('job-company', 'manager-uid'))));
+  });
+
+  it('rejects cross-company, unverified, anonymous and impersonated uploads', async () => {
+    await assertFails(upload(companyUser('outsider-uid'), 'job-company', 'outsider-uid'));
+    await assertFails(upload(companyUser('member-uid', false), 'job-company', 'member-uid'));
+    await assertFails(upload(companyUser('member-uid'), 'job-company', 'manager-uid'));
+    await assertFails(upload(testEnv.unauthenticatedContext().storage(), 'job-company', 'member-uid'));
+    await assertFails(upload(staff('tech', OTHER_TECH).storage(), 'job-company', 'tech-uid'));
+  });
+
+  it('denies non-admin uploads on invoiced/completed jobs and assistants on legacy jobs', async () => {
+    await assertFails(upload(staff('client', CLIENT).storage(), 'job-invoiced', 'client-uid'));
+    await assertFails(upload(staff('client', CLIENT).storage(), 'job-done', 'client-uid'));
+    await assertFails(upload(staff('adminAssistant', ASSISTANT).storage(), 'job-done', 'adminAssistant-uid'));
+    await assertFails(upload(staff('adminAssistant', ASSISTANT).storage(), 'job-legacy', 'adminAssistant-uid'));
+  });
+
+  it('allows 10–25 MB documents and rejects active content, empty or oversized files', async () => {
+    const storage = staff('client', CLIENT).storage();
+    await assertFails(upload(storage, 'job-open', 'client-uid', bytes(25 * 1024 * 1024)));
+    await assertFails(upload(storage, 'job-open', 'client-uid', bytes(0)));
+    await assertFails(upload(storage, 'job-open', 'client-uid', bytes(), { contentType: 'image/svg+xml' }));
+    await assertFails(upload(storage, 'job-open', 'client-uid', bytes(), { contentType: 'application/zip' }));
+    await assertSucceeds(upload(storage, 'job-open', 'client-uid', bytes(11 * 1024 * 1024)));
+  });
+
+  it('does not allow overwrites, registered document deletion or outsider downloads', async () => {
+    const manager = companyUser('manager-uid');
+    const member = companyUser('member-uid');
+    await assertSucceeds(upload(manager, 'job-company', 'manager-uid'));
+    await assertFails(upload(manager, 'job-company', 'manager-uid'));
+    await assertFails(getBytes(ref(companyUser('outsider-uid'), path('job-company', 'manager-uid'))));
+    await assertFails(getBytes(ref(testEnv.unauthenticatedContext().storage(), path('job-company', 'manager-uid'))));
+    await testEnv.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'jobs/job-company/files', id), { path: path('job-company', 'manager-uid') }));
+    await assertFails(deleteObject(ref(manager, path('job-company', 'manager-uid'))));
+    await assertFails(deleteObject(ref(member, path('job-company', 'manager-uid'))));
+  });
+});

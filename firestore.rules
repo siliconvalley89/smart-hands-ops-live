@@ -116,6 +116,43 @@ service cloud.firestore {
           job.get('billingMigrated', false) == true && job.get('invoiceSent', false) != true);
     }
 
+    function canUploadAttachment(jobId) {
+      let job = get(/databases/$(database)/documents/jobs/$(jobId)).data;
+      return isAdmin() || (
+        job.status != 'Completed' && job.get('invoiceSent', false) != true && (
+          clientOwns(job) ||
+          (isAdminAssistant() && job.get('billingMigrated', false) == true) ||
+          (isVerifiedTech() && job.assignedTechEmail == request.auth.token.email && job.get('billingMigrated', false) == true)
+        )
+      );
+    }
+
+    function isValidAttachment(jobId, fileId) {
+      let file = request.resource.data;
+      return file.keys().hasOnly(['name', 'path', 'size', 'type', 'uploadedAt', 'uploadedBy', 'uploaderUid', 'uploaderRole']) &&
+        file.keys().hasAll(['name', 'path', 'size', 'type', 'uploadedAt', 'uploadedBy', 'uploaderUid', 'uploaderRole']) &&
+        fileId.matches('[A-Za-z0-9]{20}') &&
+        file.name is string && file.name.size() > 0 && file.name.size() <= 255 &&
+        file.path == 'jobs/' + jobId + '/attachments/' + request.auth.uid + '/' + fileId &&
+        file.size is int && file.size > 0 && file.size < 25 * 1024 * 1024 &&
+        file.type in [
+          'application/pdf', 'application/msword',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'application/vnd.ms-excel',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'application/vnd.ms-powerpoint',
+          'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          'text/plain', 'text/csv', 'image/jpeg', 'image/png', 'image/webp'
+        ] &&
+        file.uploadedAt == request.time && file.uploadedBy == request.auth.token.email &&
+        file.uploaderUid == request.auth.uid && file.uploaderRole == getUserRole();
+    }
+
+    function validSchedule(data) {
+      return data.get('scheduledFor', null) is timestamp &&
+        data.get('scheduledEnd', null) is timestamp && data.scheduledEnd > data.scheduledFor;
+    }
+
     function canReadClientThread(jobId) {
       let job = get(/databases/$(database)/documents/jobs/$(jobId)).data;
       return isAdmin() ||
@@ -249,7 +286,12 @@ service cloud.firestore {
 
       allow update: if isSignedIn() && (
         isAdmin() ||
-        // Assistants can assign/reassign technicians and set times on open jobs; times only before work starts
+        (isAdminAssistant() && resource.data.status != 'Completed' &&
+          resource.data.get('billingMigrated', false) == true && resource.data.get('invoiceSent', false) != true &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['scheduledFor', 'scheduledEnd', 'updatedAt', 'updatedBy']) &&
+          request.resource.data.get('updatedBy', '') == request.auth.token.email &&
+          validSchedule(request.resource.data)) ||
+        // Assistants can assign/reassign technicians and set times on open jobs; combined changes only before work starts
         (isAdminAssistant() && resource.data.status != 'Completed' &&
           request.resource.data.status in ['Pending', 'Assigned', 'Dispatched', 'En Route', 'On Site'] &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -259,7 +301,8 @@ service cloud.firestore {
           ]) &&
           request.resource.data.get('updatedBy', '') == request.auth.token.email &&
           (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['scheduledFor', 'scheduledEnd']) ||
-            resource.data.status in ['Pending', 'Assigned', 'Dispatched'])) ||
+            (resource.data.status in ['Pending', 'Assigned', 'Dispatched'] && resource.data.get('billingMigrated', false) == true &&
+              resource.data.get('invoiceSent', false) != true && validSchedule(request.resource.data)))) ||
         (isVerifiedTech() &&
           resource.data.assignedTechEmail == request.auth.token.email &&
           resource.data.status != 'Completed' &&
@@ -330,7 +373,8 @@ service cloud.firestore {
 
       match /files/{fileId} {
         allow read: if canReadJobMedia(jobId);
-        allow create: if canManageJobMedia(jobId) &&
+        allow create: if (canUploadAttachment(jobId) && isValidAttachment(jobId, fileId)) ||
+          (canManageJobMedia(jobId) &&
           request.resource.data.keys().hasOnly(['name', 'url', 'path', 'size', 'type', 'uploadedAt', 'uploadedBy']) &&
           request.resource.data.keys().hasAll(['name', 'url', 'size', 'uploadedAt', 'uploadedBy']) &&
           request.resource.data.name is string &&
@@ -340,9 +384,10 @@ service cloud.firestore {
           request.resource.data.size is number &&
           request.resource.data.size < 10 * 1024 * 1024 &&
           request.resource.data.uploadedAt is timestamp &&
-          request.resource.data.uploadedBy == request.auth.token.email;
+          request.resource.data.uploadedBy == request.auth.token.email);
         allow update: if false;
-        allow delete: if canManageJobMedia(jobId);
+        // New attachments are retained unless an administrator removes them.
+        allow delete: if !resource.data.keys().hasAny(['uploaderUid']) && canManageJobMedia(jobId);
       }
 
       match /payments/{paymentId} {

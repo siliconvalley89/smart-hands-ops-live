@@ -44,7 +44,9 @@ function hasTechConflict(target, techEmail, openJobs, now) {
 function needsConflictCheck(before, after) {
   if (toMillisValue(before.conflictRevertedAt) !== toMillisValue(after.conflictRevertedAt)) return false;
   const scheduleChanged = SCHEDULE_FIELDS.some((field) => !sameValue(before[field], after[field]));
-  return scheduleChanged && Boolean(after.assignedTechEmail) && MOVABLE_STATUSES.includes(after.status);
+  const timeChanged = ['scheduledFor', 'scheduledEnd'].some((field) => !sameValue(before[field], after[field]));
+  return Boolean(after.assignedTechEmail) && (scheduleChanged && MOVABLE_STATUSES.includes(after.status) ||
+    timeChanged && !after.invoiceSent && ['En Route', 'On Site', 'Ready for Signoff'].includes(after.status));
 }
 
 module.exports = { REVERT_FIELDS, getTargetWindowMs, hasTechConflict, needsConflictCheck, toMillisValue };
