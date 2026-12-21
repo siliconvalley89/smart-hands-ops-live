@@ -280,12 +280,18 @@ describe('secure job document uploads', () => {
   it('does not allow overwrites, registered document deletion or outsider downloads', async () => {
     const manager = companyUser('manager-uid');
     const member = companyUser('member-uid');
-    await assertSucceeds(upload(manager, 'job-company', 'manager-uid'));
-    await assertFails(upload(manager, 'job-company', 'manager-uid'));
-    await assertFails(getBytes(ref(companyUser('outsider-uid'), path('job-company', 'manager-uid'))));
-    await assertFails(getBytes(ref(testEnv.unauthenticatedContext().storage(), path('job-company', 'manager-uid'))));
-    await testEnv.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'jobs/job-company/files', id), { path: path('job-company', 'manager-uid') }));
-    await assertFails(deleteObject(ref(manager, path('job-company', 'manager-uid'))));
-    await assertFails(deleteObject(ref(member, path('job-company', 'manager-uid'))));
+    // Use an independent object ID: the emulator clearStorage helper can leave an
+    // earlier test's nested object visible to the resource-existence check.
+    const immutableId = 'zyxwvutsrqponmlkjihg';
+    const immutablePath = `jobs/job-company/attachments/manager-uid/${immutableId}`;
+    const object = ref(manager, immutablePath);
+    await assertSucceeds(uploadBytes(object, bytes(), pdf));
+    await assertFails(uploadBytes(object, bytes(32), pdf));
+    await assertSucceeds(getBytes(ref(member, immutablePath)));
+    await assertFails(getBytes(ref(companyUser('outsider-uid'), immutablePath)));
+    await assertFails(getBytes(ref(testEnv.unauthenticatedContext().storage(), immutablePath)));
+    await testEnv.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'jobs/job-company/files', immutableId), { path: immutablePath }));
+    await assertFails(deleteObject(object));
+    await assertFails(deleteObject(ref(member, immutablePath)));
   });
 });
