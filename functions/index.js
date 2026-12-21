@@ -395,7 +395,7 @@ async function refreshJobMediaCounts(jobId) {
   for (const type of ['before', 'after']) {
     photoCounts[type] = new Set(photoDocs.filter((p) => p.type === type).map((p) => p.url)).size;
   }
-  photoCounts.files = new Set(filesSnap.docs.map((d) => d.data().url)).size;
+  photoCounts.files = new Set(filesSnap.docs.map((d) => d.get('path') || d.get('url') || d.id)).size;
   await jobRef.update({ photoCounts });
 }
 
@@ -499,9 +499,33 @@ exports.notifyAdminsOnPhotoAdded = onDocumentCreated('jobs/{jobId}/photos/{photo
 exports.notifyAdminsOnFileAdded = onDocumentCreated('jobs/{jobId}/files/{fileId}', async (event) => {
   if (await skipDuringDemoReset(event)) return null;
   const jobId = event.params.jobId;
-  const { who, site } = await jobAlertContext(jobId);
-  await notifyAdmins(jobId, { title: 'File uploaded', body: `${who} added a file at ${site}`, tag: `files-${jobId}` });
+  const file = event.data.data();
+  const job = (await getFirestore().collection('jobs').doc(jobId).get()).data();
+  if (!job) return null;
+  const alert = { title: 'Job document uploaded', body: 'A new document is available in your job. Open SV Smart Aide to view it.', tag: `files-${jobId}` };
+  await addAuditEntry({ entityType: 'file', jobId, action: 'fileUploaded', details: { name: file.name, size: file.size, role: file.uploaderRole || '' } }, file.uploadedBy);
+  await notifyAdmins(jobId, alert);
+  if (job.assignedTechEmail && job.assignedTechEmail !== file.uploadedBy && job.billingMigrated === true) {
+    const targets = await getPushTargets(getFirestore().collection('users').where('email', '==', job.assignedTechEmail).limit(1));
+    await sendJobPush(targets, jobId, alert);
+  }
   return null;
+});
+
+exports.deleteJobAttachment = onCall(async (request) => {
+  if (request.auth?.token?.role !== 'admin') throw new HttpsError('permission-denied', 'Only admins can remove uploaded documents.');
+  const { jobId, fileId } = request.data || {};
+  if (typeof jobId !== 'string' || !jobId || jobId.includes('/') ||
+      typeof fileId !== 'string' || !/^[A-Za-z0-9]{20}$/.test(fileId)) throw new HttpsError('invalid-argument', 'Invalid document.');
+  const fileRef = getFirestore().collection('jobs').doc(jobId).collection('files').doc(fileId);
+  const file = (await fileRef.get()).data();
+  if (!file) throw new HttpsError('not-found', 'Document not found.');
+  if (typeof file.uploaderUid !== 'string' || !file.uploaderUid || file.uploaderUid.includes('/') ||
+      file.path !== `jobs/${jobId}/attachments/${file.uploaderUid}/${fileId}`) throw new HttpsError('failed-precondition', 'Invalid document path.');
+  await getStorage().bucket().file(file.path).delete({ ignoreNotFound: true });
+  await fileRef.delete();
+  await addAuditEntry({ entityType: 'file', jobId, action: 'fileDeleted', details: { name: file.name, uploadedBy: file.uploadedBy } }, request.auth.token.email);
+  return { deleted: true };
 });
 
 exports.notifyOnClientMessageCreated = onDocumentCreated(
@@ -688,11 +712,17 @@ exports.revertConflictingScheduleChanges = onDocumentUpdated('jobs/{jobId}', asy
   const openJobs = await openJobsNearWindow(getFirestore(), getTargetWindowMs(target, now), after.assignedTechEmail);
   if (!hasTechConflict(target, after.assignedTechEmail, openJobs, now)) return null;
 
-  const revert = { conflictRevertedAt: FieldValue.serverTimestamp() };
-  for (const field of REVERT_FIELDS) {
-    revert[field] = before[field] === undefined ? FieldValue.delete() : before[field];
-  }
-  await event.data.after.ref.update(revert);
+  const reverted = await getFirestore().runTransaction(async (tx) => {
+    const latest = (await tx.get(event.data.after.ref)).data();
+    if (!latest || REVERT_FIELDS.some((field) => JSON.stringify(latest[field]) !== JSON.stringify(after[field]))) return false;
+    const revert = { conflictRevertedAt: FieldValue.serverTimestamp() };
+    // Do not roll back unrelated status changes for an edit to a live job.
+    const fields = ['En Route', 'On Site', 'Ready for Signoff'].includes(after.status) ? ['scheduledFor', 'scheduledEnd'] : REVERT_FIELDS;
+    for (const field of fields) revert[field] = before[field] === undefined ? FieldValue.delete() : before[field];
+    tx.update(event.data.after.ref, revert);
+    return true;
+  });
+  if (!reverted) return null;
   await notifyAdmins(jobId, {
     title: 'Schedule change undone',
     body: `${after.assignedTechName || 'The technician'} is already booked then, so ${after.client || 'this job'} went back to its previous schedule.`,
@@ -1103,6 +1133,44 @@ exports.setClientCompany = onCall(async (request) => {
 
 // Keeps a job under its client's company, and records which person signed it off. updatedBy is
 // checked against the signed-in email by firestore.rules, so it is always the person who signed.
+exports.updateActiveJobClient = onCall(async (request) => {
+  if (request.auth?.token?.role !== 'admin') throw new HttpsError('permission-denied', 'Only admins can change job company access.');
+  const { jobId, changes } = request.data || {};
+  if (typeof jobId !== 'string' || !jobId || jobId.includes('/') || !changes || typeof changes !== 'object' || Array.isArray(changes)) {
+    throw new HttpsError('invalid-argument', 'Invalid job details.');
+  }
+  const allowed = ['client', 'clientPhone', 'clientEmail', 'clientCompany', 'companyName', 'location', 'rawLocation', 'task', 'serialNumber', 'details'];
+  if (!Object.keys(changes).every((key) => allowed.includes(key) && typeof changes[key] === 'string' && changes[key].length <= 10000)) {
+    throw new HttpsError('invalid-argument', 'Invalid job details.');
+  }
+  const db = getFirestore();
+  const jobRef = db.collection('jobs').doc(jobId);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(jobRef);
+    const job = snap.data();
+    if (!job || job.status === 'Completed' || job.invoiceSent) throw new HttpsError('failed-precondition', 'This job is no longer open for client changes.');
+    const email = normalizeEmail(changes.clientEmail ?? job.clientEmail);
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpsError('invalid-argument', 'Enter a valid client email.');
+    const matches = await tx.get(db.collection('users').where('email', '==', email).limit(2));
+    if (matches.docs.length > 1) throw new HttpsError('failed-precondition', 'Multiple accounts match this email. Verify the client first.');
+    const user = matches.docs[0]?.data();
+    if (user && user.role !== 'client') throw new HttpsError('failed-precondition', 'Choose a client email, not a staff email.');
+    let company = null;
+    if (user?.companyId) {
+      const companySnap = await tx.get(db.collection('companies').doc(user.companyId));
+      if (!companySnap.exists) throw new HttpsError('failed-precondition', 'The client company could not be found.');
+      company = { companyId: user.companyId, companyName: companySnap.get('name') };
+    }
+    if ('companyName' in changes && changes.companyName.trim().replace(/\s+/g, ' ').toLowerCase() !== (company?.companyName || '').toLowerCase()) {
+      throw new HttpsError('failed-precondition', 'The company must match the registered client email. Choose a member of the intended company, or update the client account in Team & tools first.');
+    }
+    const updates = { ...changes };
+    delete updates.companyName;
+    tx.update(jobRef, { ...updates, clientEmail: email, ...companyFields(company), updatedBy: request.auth.token.email, updatedAt: FieldValue.serverTimestamp() });
+  });
+  return { saved: true };
+});
+
 exports.stampClientJob = onDocumentWritten('jobs/{jobId}', async (event) => {
   if (!event.data.after.exists || await skipDuringDemoReset(event)) return null;
   const before = event.data.before.data();

@@ -2,7 +2,7 @@ import { doc, updateDoc } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import { db, auth } from '../firebase';
 import { Wrench, Clock, MapPin, Trash2, List, CheckCircle, Plus, FileText, Shield, Download } from 'lucide-react';
-import { formatSchedule, getJobStatusLabel, isJobMovable } from '../lib/jobTime';
+import { formatSchedule, getJobStatusLabel } from '../lib/jobTime';
 import { formatPacific } from '../lib/pacificTime';
 import { downloadInvoice } from '../lib/invoice';
 import { calcInvoiceTotal } from '../lib/invoiceTotals';
@@ -78,6 +78,7 @@ export default function ActiveJobs({
   adminSignOffWork,
   handleDelete,
   onRescheduleJob,
+  companies,
 }) {
   const [now, setNow] = useState(() => Date.now());
   const messageReads = useMessageReads(canUseJobThread(profile?.role) || canUseClientThread(profile?.role) ? (profile?.uid || profile?.id) : null);
@@ -205,11 +206,21 @@ export default function ActiveJobs({
                         </button>
                       )}
                     </div>
-                    {editingJobId === job.id ? (
+                    {profile.role === 'admin' && editingJobId === job.id ? (
                       <div className="grid gap-3 mt-2">
                         <input value={jobEdits[job.id]?.client ?? job.client ?? ''} onChange={(e) => setJobEdits((prev) => ({ ...prev, [job.id]: { ...prev[job.id], client: e.target.value } }))} placeholder="Client name" className="rounded-2xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
                         <input value={jobEdits[job.id]?.clientPhone ?? job.clientPhone ?? ''} onChange={(e) => setJobEdits((prev) => ({ ...prev, [job.id]: { ...prev[job.id], clientPhone: e.target.value } }))} placeholder="Client phone" className="rounded-2xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
                         <input value={jobEdits[job.id]?.clientEmail ?? job.clientEmail ?? ''} onChange={(e) => setJobEdits((prev) => ({ ...prev, [job.id]: { ...prev[job.id], clientEmail: e.target.value } }))} placeholder="Client email" className="rounded-2xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+                        <label className="grid gap-1 text-xs text-slate-400">
+                          Company / organization (display name)
+                          <input value={jobEdits[job.id]?.clientCompany ?? job.clientCompany ?? job.companyName ?? ''} onChange={(e) => setJobEdits((prev) => ({ ...prev, [job.id]: { ...prev[job.id], clientCompany: e.target.value } }))} placeholder="Company name" maxLength={120} className="rounded-2xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100" />
+                        </label>
+                        <label className="grid gap-1 text-xs text-slate-400">
+                          Registered company (controls portal access)
+                          <input list={`job-companies-${job.id}`} value={jobEdits[job.id]?.companyName ?? job.companyName ?? ''} onChange={(e) => setJobEdits((prev) => ({ ...prev, [job.id]: { ...prev[job.id], companyName: e.target.value } }))} placeholder="No company" maxLength={120} className="rounded-2xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100" />
+                          <datalist id={`job-companies-${job.id}`}>{companies.map((company) => <option key={company.name} value={company.name} />)}</datalist>
+                          <span>Use a client email registered with the selected company. Changing this may change document access.</span>
+                        </label>
                         <input value={jobEdits[job.id]?.location ?? job.rawLocation ?? job.location ?? ''} onChange={(e) => setJobEdits((prev) => ({ ...prev, [job.id]: { ...prev[job.id], location: e.target.value, rawLocation: e.target.value } }))} placeholder="Location" className="rounded-2xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
                         <input value={jobEdits[job.id]?.task ?? job.task ?? ''} onChange={(e) => setJobEdits((prev) => ({ ...prev, [job.id]: { ...prev[job.id], task: e.target.value } }))} placeholder="Service / task" className="rounded-2xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
                         <input value={jobEdits[job.id]?.serialNumber ?? job.serialNumber ?? ''} onChange={(e) => setJobEdits((prev) => ({ ...prev, [job.id]: { ...prev[job.id], serialNumber: e.target.value } }))} placeholder="Serial number" className="rounded-2xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
@@ -219,6 +230,7 @@ export default function ActiveJobs({
                     ) : (
                       <>
                         <h2 className="text-xl font-semibold text-white">{job.client}</h2>
+                        {(job.clientCompany || job.companyName) && <p className="text-sm text-slate-300 mt-1">Company: {job.clientCompany || job.companyName}</p>}
                         <p className="text-slate-400 mt-2">{job.location}</p>
                         <p className="text-slate-300 mt-3">{job.task}</p>
                         {job.serialNumber && (
@@ -240,7 +252,7 @@ export default function ActiveJobs({
                         <div className="text-amber-300 text-sm font-semibold">{formatSchedule(job)}</div>
                       </div>
                     )}
-                    {canStaffManage && onRescheduleJob && isJobMovable(job) && (
+                    {canStaffManage && onRescheduleJob && job.status !== 'Completed' && !job.invoiceSent && (
                       <div className="mt-2 flex justify-end">
                         <JobReschedule job={job} onReschedule={onRescheduleJob} />
                       </div>

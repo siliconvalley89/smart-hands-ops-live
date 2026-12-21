@@ -45,6 +45,41 @@ service firebase.storage {
           isMigrated(jobData(jobId)) && !isInvoiced(jobData(jobId)));
     }
 
+    function canUploadAttachment(job) {
+      return role() == 'admin' || (
+        job.status != 'Completed' && !isInvoiced(job) && (
+          (role() == 'client' && request.auth.token.email_verified == true && clientOwns(job)) ||
+          (role() == 'adminAssistant' && isMigrated(job)) ||
+          (isVerifiedStaffTech() && isMigrated(job) && job.assignedTechEmail == request.auth.token.email)
+        )
+      );
+    }
+
+    function isAttachmentType() {
+      return request.resource.contentType in [
+        'application/pdf', 'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.ms-excel',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/vnd.ms-powerpoint',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'text/plain', 'text/csv', 'image/jpeg', 'image/png', 'image/webp'
+      ];
+    }
+
+    // Documents cannot overwrite photos or other uploaded documents. New files never need a
+    // long-lived download URL in Firestore; the app downloads them using authenticated Storage.
+    match /jobs/{jobId}/attachments/{uploaderUid}/{fileId} {
+      allow read: if request.auth != null && canReadJobMedia(jobId);
+      allow create: if request.auth != null && request.auth.uid == uploaderUid && resource == null &&
+        canUploadAttachment(jobData(jobId)) && fileId.matches('[A-Za-z0-9]{20}') &&
+        request.resource.size > 0 && request.resource.size < 25 * 1024 * 1024 &&
+        isAttachmentType();
+      allow update: if false;
+      allow delete: if request.auth != null && request.auth.uid == uploaderUid &&
+        !firestore.exists(/databases/(default)/documents/jobs/$(jobId)/files/$(fileId));
+    }
+
     match /jobs/{jobId}/{fileName} {
       allow read: if request.auth != null && canReadJobMedia(jobId);
       allow create, update: if request.auth != null && canManageJobMedia(jobId) && request.resource.size < 10 * 1024 * 1024 && isNotActiveContent();

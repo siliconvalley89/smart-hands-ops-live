@@ -53,6 +53,12 @@ describe('needsConflictCheck', () => {
     expect(needsConflictCheck(before, after)).toBe(false);
   });
 
+  it('checks scheduled-time edits on ongoing jobs but not on completed jobs', () => {
+    const active = job('a', NOW, { status: 'On Site' });
+    expect(needsConflictCheck(active, { ...active, scheduledEnd: at(NOW + 3 * HOUR) })).toBe(true);
+    expect(needsConflictCheck(active, { ...active, status: 'Completed', scheduledEnd: at(NOW + 3 * HOUR) })).toBe(false);
+  });
+
   it('skips the revert write itself to prevent a loop', () => {
     const moved = { ...before, assignedTechEmail: TECH, status: 'Assigned', scheduledFor: at(NOW) };
     const reverted = { ...before, conflictRevertedAt: at(NOW) };

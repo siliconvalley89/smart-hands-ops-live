@@ -296,8 +296,16 @@ describe('scheduling', () => {
     await assertFails(updateDoc(doc(as.assistant(), 'jobs/job-done'), { scheduledFor: start, scheduledEnd: end }));
   });
 
-  it('assistant cannot change the time of a job that is already on site', async () => {
-    await assertFails(updateDoc(doc(as.assistant(), 'jobs/job-onsite'), { scheduledFor: start, scheduledEnd: end }));
+  it('assistant can correct scheduled start and end on site but cannot edit actual check-in or checkout', async () => {
+    const update = { scheduledFor: start, scheduledEnd: end, updatedBy: ASSISTANT, updatedAt: new Date() };
+    await assertSucceeds(updateDoc(doc(as.assistant(), 'jobs/job-onsite'), update));
+    await assertSucceeds(updateDoc(doc(as.assistant(), 'jobs/job-ready'), update));
+    await assertFails(updateDoc(doc(as.assistant(), 'jobs/job-onsite'), { ...update, checkInAt: start }));
+    await assertFails(updateDoc(doc(as.assistant(), 'jobs/job-onsite'), { ...update, checkOutAt: end }));
+    await assertFails(updateDoc(doc(as.assistant(), 'jobs/job-onsite'), { ...update, scheduledEnd: start }));
+    await assertFails(updateDoc(doc(as.assistant(), 'jobs/job-invoiced'), update));
+    await assertFails(updateDoc(doc(as.assistant(), 'jobs/job-onsite'), { ...update, companyId: 'globex' }));
+    await assertFails(updateDoc(doc(as.client(), 'jobs/job-onsite'), { ...update, updatedBy: CLIENT }));
   });
 
   it('admin sets a time on any job', async () => {
@@ -1227,5 +1235,64 @@ describe('client companies', () => {
       validUntil: new Date(Date.now() + 86400000), createdBy: ASSISTANT, updatedBy: ASSISTANT, companyId: 'acme', companyName: 'Acme',
     }));
     await assertSucceeds(updateDoc(doc(as.assistant(), 'quotes/co-draft'), { serviceFee: 5, updatedBy: ASSISTANT }));
+  });
+});
+
+describe('secure attachment records', () => {
+  const id = 'abcdefghijklmnopqrst';
+  const path = (jobId, uid) => `jobs/${jobId}/attachments/${uid}/${id}`;
+  const record = (jobId, uid, email, role, extra = {}) => ({
+    name: 'migration.pdf', path: path(jobId, uid), size: 11 * 1024 * 1024,
+    type: 'application/pdf', uploadedAt: serverTimestamp(), uploadedBy: email,
+    uploaderUid: uid, uploaderRole: role, ...extra,
+  });
+  const add = (ctx, jobId, uid, email, role, extra) =>
+    setDoc(doc(ctx, 'jobs', jobId, 'files', id), record(jobId, uid, email, role, extra));
+
+  beforeEach(() => testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'jobs/job-company'), {
+      clientEmail: MANAGER, companyId: 'acme', companyName: 'Acme', assignedTechEmail: TECH,
+      status: 'Assigned', billingMigrated: true, invoiceSent: false,
+    });
+  }));
+
+  it('both company roles and assistant can add a path-only attachment and read it', async () => {
+    await assertSucceeds(add(as.manager(), 'job-company', 'manager-uid', MANAGER, 'client'));
+    await assertSucceeds(getDoc(doc(as.member(), 'jobs/job-company/files', id)));
+    await assertFails(getDoc(doc(as.outsider(), 'jobs/job-company/files', id)));
+    await assertFails(updateDoc(doc(as.manager(), 'jobs/job-company/files', id), { name: 'renamed.pdf' }));
+    await assertFails(deleteDoc(doc(as.member(), 'jobs/job-company/files', id)));
+    await assertFails(deleteDoc(doc(as.manager(), 'jobs/job-company/files', id)));
+    await assertFails(deleteDoc(doc(as.tech(), 'jobs/job-company/files', id)));
+    // New files can only be removed through the authenticated admin callable.
+    await assertFails(deleteDoc(doc(as.admin(), 'jobs/job-company/files', id)));
+    await assertSucceeds(add(as.assistant(), 'job-open', 'assistant-uid', ASSISTANT, 'adminAssistant'));
+  });
+
+  it('team member can create on own company job but not a different company', async () => {
+    await assertSucceeds(add(as.member(), 'job-company', 'member-uid', MEMBER, 'client'));
+    await assertFails(add(as.outsider(), 'job-company', 'outsider-uid', OUTSIDER, 'client'));
+    await assertFails(add(as.member(), 'job-open', 'member-uid', MEMBER, 'client'));
+  });
+
+  it('rejects unverified, forged object paths, uploader identities, URL injection, types and size', async () => {
+    const client = as.client();
+    const addClient = (extra) => add(client, 'job-open', 'client-uid', CLIENT, 'client', extra);
+    await assertFails(add(as.unverifiedClient(), 'job-open', 'client-uid', CLIENT, 'client'));
+    await assertFails(addClient({ path: 'jobs/job-company/attachments/member-uid/' + id }));
+    await assertFails(addClient({ uploadedBy: ADMIN }));
+    await assertFails(addClient({ uploaderRole: 'admin' }));
+    await assertFails(addClient({ url: 'https://example.com/injected' }));
+    await assertFails(addClient({ size: 25 * 1024 * 1024 }));
+    await assertFails(addClient({ type: 'text/html' }));
+    await assertSucceeds(addClient({}));
+  });
+
+  it('non-admins cannot add to completed or invoiced jobs or affect photo counts', async () => {
+    await assertFails(add(as.client(), 'job-done', 'client-uid', CLIENT, 'client'));
+    await assertFails(add(as.client(), 'job-invoiced', 'client-uid', CLIENT, 'client'));
+    await assertFails(add(as.assistant(), 'job-done', 'assistant-uid', ASSISTANT, 'adminAssistant'));
+    await assertFails(add(as.otherTech(), 'job-open', 'other-tech-uid', OTHER_TECH, 'tech'));
+    await assertFails(updateDoc(doc(as.client(), 'jobs/job-open'), { photoCounts: { before: 1, after: 1 } }));
   });
 });

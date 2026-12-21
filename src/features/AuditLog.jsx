@@ -13,6 +13,8 @@ const ACTION_LABELS = {
   quoteAccepted: 'Quote accepted',
   rescheduleRequested: 'New time requested',
   invoiceOpened: 'Invoice opened by client',
+  fileUploaded: 'Document uploaded',
+  fileDeleted: 'Document removed',
 };
 
 const displayValue = (value) => (value === null || value === undefined || value === '' ? '—' : String(value));
