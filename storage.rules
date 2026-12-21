@@ -71,7 +71,7 @@ service firebase.storage {
     // long-lived download URL in Firestore; the app downloads them using authenticated Storage.
     match /jobs/{jobId}/attachments/{uploaderUid}/{fileId} {
       allow read: if request.auth != null && canReadJobMedia(jobId);
-      allow create: if request.auth != null && request.auth.uid == uploaderUid &&
+      allow create: if request.auth != null && request.auth.uid == uploaderUid && resource == null &&
         canUploadAttachment(jobData(jobId)) && fileId.matches('[A-Za-z0-9]{20}') &&
         request.resource.size > 0 && request.resource.size < 25 * 1024 * 1024 &&
         isAttachmentType();
