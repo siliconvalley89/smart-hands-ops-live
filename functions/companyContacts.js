@@ -8,7 +8,12 @@ function validEmail(value) {
   return email.length <= 254 && EMAIL.test(email) ? email : '';
 }
 function text(value, max) {
-  if (typeof value !== 'string' || value.length > max || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(value)) return '';
+  if (typeof value !== 'string' || value.length > max) return '';
+  // Permit tabs and line feeds in multiline addresses; reject other controls.
+  if (Array.from(value).some(char => {
+    const code = char.charCodeAt(0);
+    return code <= 8 || (code >= 11 && code <= 31) || code === 127;
+  })) return '';
   return value.trim();
 }
 function parseBillingContact(input) {

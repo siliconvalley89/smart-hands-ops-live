@@ -1022,7 +1022,7 @@ exports.resendInvoiceEmail = onCall(
     if (!job.adminSignedOff || !job.invoicePdfPath) throw new HttpsError('failed-precondition', 'Sign off the work before sending the invoice.');
     try {
       return { sentTo: await sendInvoiceEmail(jobId, job) };
-    } catch (err) {
+    } catch {
       throw new HttpsError('failed-precondition', 'Invoice email not confirmed. Check company billing contacts and delivery history before retrying.');
     }
   },
