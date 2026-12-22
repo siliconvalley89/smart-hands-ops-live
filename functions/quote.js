@@ -1,4 +1,5 @@
 const MAX_QUOTE_LINES = 50;
+const serviceTerms = require('./serviceTerms.json');
 
 const toCents = (amount) => Math.round(Number(amount) * 100);
 
@@ -26,6 +27,28 @@ function quoteAcceptProblem(quote, nowMs) {
   if (quote.status !== 'Sent') return 'This quote is no longer open to accept.';
   if (!(toMillis(quote.validUntil) > nowMs)) return 'This quote has expired.';
   return quoteLinesProblem(quote.lines);
+}
+
+function termsAcceptanceProblem(data) {
+  if (data?.termsAccepted !== true) return 'Acknowledge the service terms before accepting the quote.';
+  if (data.termsVersion !== serviceTerms.version) return 'Service terms have changed. Refresh the app and review them before accepting.';
+  return null;
+}
+
+function quoteTermsReceipt(quote, { client, quoteId, now }) {
+  return {
+    version: serviceTerms.version,
+    documentPath: serviceTerms.path,
+    acknowledgment: serviceTerms.acknowledgment,
+    acceptedAt: now,
+    acceptedBy: client.email,
+    approverUid: client.uid,
+    companyId: quote.companyId || client.user.companyId || '',
+    companyName: client.user.companyName || quote.companyName || '',
+    quoteId,
+    totalCents: quoteTotalCents(quote.lines, quote.serviceFee),
+    currency: 'USD',
+  };
 }
 
 // acceptedBy is the verified email of the person who accepted, who may be a colleague of clientEmail
@@ -73,4 +96,4 @@ function buildQuoteJob(quote, { quoteId, acceptedBy, now }) {
   };
 }
 
-module.exports = { quoteTotalCents, quoteLinesProblem, quoteAcceptProblem, buildQuoteJob };
+module.exports = { quoteTotalCents, quoteLinesProblem, quoteAcceptProblem, termsAcceptanceProblem, quoteTermsReceipt, buildQuoteJob };

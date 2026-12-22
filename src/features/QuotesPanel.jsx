@@ -324,7 +324,13 @@ export default function QuotesPanel({ email, isAdmin }) {
                       <td className="px-3 py-2">{quote.task || '—'}</td>
                       <td className="px-3 py-2 text-right">{money(quoteTotal(quote.lines, quote.serviceFee))}</td>
                       <td className="px-3 py-2">{formatDate(quote.validUntil)}</td>
-                      <td className={`px-3 py-2 font-semibold ${STATUS_CLASS[quote.status] || ''}`}>{statusLabel(quote)}</td>
+                      <td className={`px-3 py-2 font-semibold ${STATUS_CLASS[quote.status] || ''}`}>
+                        {statusLabel(quote)}
+                        {quote.termsAcceptance && <div className="mt-1 text-xs font-normal text-slate-400">
+                          Accepted by {quote.acceptedByName || quote.termsAcceptance.acceptedBy} · {formatDate(quote.acceptedAt)}
+                          <br /><a href={quote.termsAcceptance.documentPath} target="_blank" rel="noopener noreferrer" className="text-teal-300 underline">Terms {quote.termsAcceptance.version}</a>
+                        </div>}
+                      </td>
                       <td className="px-3 py-2 text-right whitespace-nowrap">
                         <div className="flex justify-end gap-2">
                           {!quote.isTestData && quote.status === 'Draft' && (

@@ -25,6 +25,8 @@ import { PHOTO_MAX_DIMENSION, PHOTO_JPEG_QUALITY, downloadPhotoFile, fileToSquar
 import { attachmentType, canUploadJobAttachment } from './lib/attachments';
 import { prepareBadge, generateBadgePdf } from './lib/badge';
 import { uploadInvoicePdf } from './lib/invoice';
+import serviceTerms from './lib/serviceTerms.json';
+import { newInvoiceDates } from './lib/invoiceTerms';
 import useAuthProfile from './hooks/useAuthProfile';
 import useJobs from './hooks/useJobs';
 import useTechs from './hooks/useTechs';
@@ -95,15 +97,18 @@ const LazyFallback = <p className="text-sm text-slate-400">Loading…</p>;
 const legalContent = {
   terms: {
     title: 'Terms and Conditions',
+    path: serviceTerms.path,
     body: 'Use of SV Smart Aide is subject to these terms. You agree to provide accurate request and account information, keep your login credentials secure, and use the service only for lawful business purposes. Job chat messages are for coordinating the work on your request only, so do not use them to report an emergency; call the phone number on file instead. Service availability, scheduling, pricing, and job completion are subject to confirmation by Silicon Valley Smart Hands LLC.',
   },
   sms: {
     title: 'SMS Consent',
+    path: '/terms.html',
     body: 'By checking the SMS consent box on a service request, you agree to receive service-related text messages from Silicon Valley Smart Hands LLC, including scheduling updates, technician arrival notices, job status messages, and notices of new chat messages about your service. Message frequency varies. Message and data rates may apply. Reply STOP to opt out or HELP for help. Consent is not a condition of purchase, and you can withdraw it at any time.',
   },
   privacy: {
     title: 'Privacy Policy',
-    body: 'We collect the information needed to manage service requests, accounts, scheduling, payments, communications, and job chat messages between our staff and the technicians assigned to your job. We use it to provide and improve our services, protect accounts, and communicate about requested work. Chat messages are kept with the job record and shared only with the staff and technicians working on that job and the service providers that run our systems. We do not sell personal information or chat messages. Contact Silicon Valley Smart Hands LLC with privacy questions or requests.',
+    path: '/privacy-policy.html',
+    body: 'We collect the information needed to manage service requests, accounts, scheduling, payments, communications, and job chat messages between our staff and the technicians assigned to your job. We use it to provide and improve our services, protect accounts, and communicate about requested work. Chat messages are kept with the job record and shared only with the staff and technicians working on that job and the service providers that run our systems. We do not sell personal information or chat messages. Contact Silicon Valley Smart Hands LLC with privacy questions or requests. Our full policy also explains separate job and billing contacts, authorized company access, files, payment records, optional analytics and your privacy choices.',
   },
 };
 
@@ -127,7 +132,7 @@ function LegalFooter() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="legal-document-title"
-            className="w-full max-w-2xl rounded-3xl border border-slate-700 bg-slate-900 p-6 text-left shadow-2xl"
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 p-6 text-left shadow-2xl"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-4">
@@ -135,6 +140,7 @@ function LegalFooter() {
               <button type="button" onClick={() => setActiveDocument(null)} className="text-slate-400 hover:text-white" aria-label="Close legal document">Close</button>
             </div>
             <p className="mt-5 leading-7 text-slate-300">{legalContent[activeDocument].body}</p>
+            <a href={legalContent[activeDocument].path} target="_blank" rel="noopener noreferrer" className="mt-4 inline-block text-sm font-semibold text-teal-300 underline">Read full {legalContent[activeDocument].title}</a>
           </section>
         </div>
       )}
@@ -937,13 +943,17 @@ function App() {
       return;
     }
     try {
-      const signedOffAt = new Date();
-      const updates = { adminSignedOff: true, adminSignedOffAt: signedOffAt, updatedAt: signedOffAt, updatedBy: firebaseUser?.email };
+      const signedOffAt = job.adminSignedOffAt || new Date();
+      const updates = { adminSignedOff: true, adminSignedOffAt: signedOffAt, updatedAt: new Date(), updatedBy: firebaseUser?.email };
       if (!job.invoicePdfPath) {
         const { data: billingSnapshot } = await httpsCallable(functions, 'prepareInvoiceBilling')({ jobId: job.id });
-        updates.invoicePdfPath = await uploadInvoicePdf({ ...job, billingSnapshot }, signedOffAt);
+        // The issue date printed on the first invoice is independent of work signoff.
+        // Do not redetermine terms for an already-issued legacy record.
+        const invoiceDates = job.invoiceSent === true ? {} : newInvoiceDates(new Date());
+        updates.invoicePdfPath = await uploadInvoicePdf({ ...job, billingSnapshot, ...invoiceDates }, signedOffAt);
         updates.invoiceSent = true;
-        updates.invoiceSentAt = signedOffAt;
+        updates.invoiceSentAt = job.invoiceSentAt || invoiceDates.invoiceIssuedAt || signedOffAt;
+        Object.assign(updates, invoiceDates);
       }
       if (job.status !== 'Completed') {
         updates.status = 'Completed';
@@ -1143,14 +1153,14 @@ function App() {
   if (!firebaseUser && DemoAccessGate) {
     return (
       <Suspense fallback={<div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center">Loading…</div>}>
-        <DemoAccessGate />
+        <DemoAccessGate footer={<LegalFooter />} />
       </Suspense>
     );
   }
 
   if (!firebaseUser) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center gap-4 p-4">
         <div className="max-w-md w-full bg-slate-900 border border-slate-700 rounded-3xl p-8 shadow-2xl">
           <div className="mb-6 flex items-center gap-3">
             <div className="bg-violet-700 p-3 rounded-xl"><Lock size={24} /></div>
@@ -1205,6 +1215,7 @@ function App() {
             )}
           </div>
         </div>
+        <LegalFooter />
       </div>
     );
   }

@@ -1398,3 +1398,16 @@ describe('lead follow-up state is server-only', () => {
     }
   });
 });
+
+describe('immutable issued invoice dates', () => {
+  it('allows the admin to set a date pair once, then prevents date changes', async () => {
+    const invoiceIssuedAt = new Date('2026-12-22T18:00:00Z');
+    const invoiceDueAt = new Date('2027-01-22T07:59:59.999Z');
+    const adminRef = doc(as.admin(), 'jobs/job-open');
+    await assertFails(updateDoc(adminRef, { invoiceIssuedAt }));
+    await assertFails(updateDoc(doc(as.tech(), 'jobs/job-open'), { invoiceSent: true, invoiceIssuedAt, invoiceDueAt }));
+    await assertSucceeds(updateDoc(adminRef, { invoiceSent: true, invoiceIssuedAt, invoiceDueAt }));
+    await assertFails(updateDoc(adminRef, { invoiceDueAt: new Date('2027-02-02T00:00:00Z') }));
+    await assertSucceeds(updateDoc(adminRef, { details: 'Non-billing edit' }));
+  });
+});

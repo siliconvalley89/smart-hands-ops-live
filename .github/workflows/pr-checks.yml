@@ -67,7 +67,7 @@ jobs:
         run: npm run test:unit
 
       - name: Synthetic server notification and billing tests
-        run: node --test functions/company-contacts.test.cjs functions/payment-reminders.test.cjs functions/operational-emails.test.cjs functions/lead-pipeline.test.cjs functions/notification-recovery.test.cjs functions/management-overview.test.cjs
+        run: node --test functions/company-contacts.test.cjs functions/payment-reminders.test.cjs functions/operational-emails.test.cjs functions/lead-pipeline.test.cjs functions/notification-recovery.test.cjs functions/management-overview.test.cjs functions/disclosures.test.cjs
 
       - name: Firestore and Storage rules tests (emulators)
         run: npm run test:rules

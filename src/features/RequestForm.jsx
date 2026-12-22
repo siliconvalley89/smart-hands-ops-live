@@ -1,3 +1,4 @@
+import serviceTerms from '../lib/serviceTerms.json';
 import { Calendar } from 'lucide-react';
 import { SMS_CONSENT_DISCLOSURE } from '../lib/smsConsent';
 
@@ -124,14 +125,18 @@ export default function RequestForm({
             />
             <span>
               {SMS_CONSENT_DISCLOSURE} Review our{' '}
-              <a href="https://www.siliconvalleysmarthands.com/terms.html" target="_blank" rel="noopener noreferrer" className="text-teal-300 underline">SMS Terms</a>
+              <a href="/terms.html" target="_blank" rel="noopener noreferrer" className="text-teal-300 underline">SMS Terms</a>
               {' '}and{' '}
-              <a href="https://www.siliconvalleysmarthands.com/privacy-policy.html" target="_blank" rel="noopener noreferrer" className="text-teal-300 underline">Privacy Policy</a>.
+              <a href="/privacy-policy.html" target="_blank" rel="noopener noreferrer" className="text-teal-300 underline">Privacy Policy</a>.
             </span>
           </label>
         ) : (
           <p className="text-slate-500 text-xs">Clients tick the SMS opt-in themselves when they submit their own requests.</p>
         )}
+        <p className="text-xs text-slate-400">By submitting, you acknowledge our{' '}
+          <a href={serviceTerms.path} target="_blank" rel="noopener noreferrer" className="text-teal-300 underline">Terms of Service</a>{' '}and{' '}
+          <a href="/privacy-policy.html" target="_blank" rel="noopener noreferrer" className="text-teal-300 underline">Privacy Policy</a>.
+        </p>
         {requestError && <div className="rounded-2xl bg-red-900/50 p-3 text-red-200">{requestError}</div>}
         {requestSuccess && <div className="rounded-2xl bg-emerald-900/50 p-3 text-emerald-200">{requestSuccess}</div>}
         <button type="submit" className="rounded-2xl bg-teal-600 px-5 py-3 text-white font-semibold hover:bg-teal-500 transition">

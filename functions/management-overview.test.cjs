@@ -167,3 +167,12 @@ test('overview callable authorizes a verified admin before loading even one reco
   assert.deepEqual(await invoke({ auth: { token: { role: 'admin', email_verified: true } }, data: { uid: 'other', days: 999 } }), { state: 'read-only' });
   assert.equal(calls, 1);
 });
+
+test('finance uses explicit invoice due dates, not earlier signoffs, and still ages legacy invoices', () => {
+  const result = summarizeFinance([
+    moneyRow({ adminSignedOffAt: timestamp(now - 60 * DAY), invoiceIssuedAt: timestamp(now - DAY), invoiceDueAt: timestamp(now + 29 * DAY) }, { serviceFee: 100 }, [], []),
+    moneyRow({ adminSignedOffAt: timestamp(now - 40 * DAY) }, { serviceFee: 50 }, [], []),
+  ], now);
+  assert.equal(result.overdueCount, 1);
+  assert.equal(result.overdueCents, 5000);
+});

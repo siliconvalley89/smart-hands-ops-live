@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const { quoteTotalCents, quoteLinesProblem, quoteAcceptProblem, buildQuoteJob } = require('../../functions/quote.js');
+const { quoteTotalCents, quoteLinesProblem, quoteAcceptProblem, termsAcceptanceProblem, quoteTermsReceipt, buildQuoteJob } = require('../../functions/quote.js');
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 9, 1);
@@ -124,5 +124,26 @@ describe('buildQuoteJob', () => {
       { description: 'Cable', qty: 2, unitPrice: 12.5 },
       { description: 'Patch', qty: 1, unitPrice: 0 },
     ]);
+  });
+});
+
+describe('versioned quote acceptance', () => {
+  const terms = require('../../functions/serviceTerms.json');
+  it('requires literal true and the current terms version', () => {
+    for (const request of [{}, { termsAccepted: 'true', termsVersion: terms.version }, { termsAccepted: true, termsVersion: 'stale' }]) {
+      expect(termsAcceptanceProblem(request)).toBeTruthy();
+    }
+    expect(termsAcceptanceProblem({ termsAccepted: true, termsVersion: terms.version })).toBeNull();
+  });
+
+  it('records the actual manager, organization and fixed quote price', () => {
+    const now = new Date(NOW);
+    const quote = sentQuote({ companyId: 'acme', companyName: 'Acme LLC' });
+    const client = { uid: 'manager-uid', email: 'manager@test.dev', user: { companyId: 'acme', companyName: 'Acme LLC' } };
+    expect(quoteTermsReceipt(quote, { client, now, quoteId: 'quote-1' })).toEqual({
+      version: terms.version, documentPath: terms.path, acknowledgment: terms.acknowledgment,
+      acceptedAt: now, acceptedBy: client.email, approverUid: client.uid, companyId: 'acme',
+      companyName: 'Acme LLC', quoteId: 'quote-1', totalCents: 7500, currency: 'USD',
+    });
   });
 });
