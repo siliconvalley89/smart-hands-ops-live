@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { DAY, conversionMetrics, dueStage, makeDraft, nextReview } = require('./leadPipeline');
+const { DAY, conversionMetrics, dueStage, makeDraft, nextReview, intakeExclusionDecision } = require('./leadPipeline');
 const now = Date.UTC(2026, 11, 22, 18);
 const intake = (id, extras = {}) => ({ id, status: 'Pending review', createdAt: now - 2*DAY, ...extras });
 const quote = (id, extras = {}) => ({ id, status: 'Sent', sentAt: now - 4*DAY, validUntil: now + 5*DAY, ...extras });
@@ -72,4 +72,34 @@ test('held contact cannot be approved, and suppression never counts a send', () 
   const stopped = nextReview(draft, null, 'suppress', now, 'admin');
   assert.equal(stopped.suppressed, true);
   assert.equal(stopped.sentCount, undefined);
+});
+
+
+test('missing exact intake job requires separate confirmation; mismatched links remain blocked', () => {
+  const key = 'test-record';
+  const approved = { status: 'Approved', jobId: key };
+  const base = { type: 'intake', id: key, intake: approved, jobExists: false };
+  assert.equal(intakeExclusionDecision(base), 'confirmOrphan');
+  assert.equal(intakeExclusionDecision({...base, confirmedOrphan: true}), 'excludeOrphan');
+  assert.equal(intakeExclusionDecision({...base, intake: {...approved, jobId: 'different'}}), 'block');
+  assert.equal(intakeExclusionDecision({...base, intake: {...approved, jobId: 'different'}, confirmedOrphan: true}), 'block');
+  assert.equal(intakeExclusionDecision({...base, jobExists: true, job: { source: 'quote' }}), 'block');
+  assert.equal(intakeExclusionDecision({...base, jobExists: true, job: { source: 'website', websiteIntakeVersion: 2 }, confirmedOrphan: true}), 'block');
+  const linked = {...base, jobExists: true, job: {source: 'website', websiteIntakeVersion: 3}};
+  assert.equal(intakeExclusionDecision(linked), 'normal');
+  assert.equal(intakeExclusionDecision({...linked, confirmedOrphan: true}), 'block');
+  assert.equal(intakeExclusionDecision({...base, type: 'job', confirmedOrphan: true}), 'block');
+  assert.equal(intakeExclusionDecision({...base, intake: {status: 'Declined', jobId: key}, confirmedOrphan: true}), 'block');
+});
+
+test('classified orphan preserves status and reference but no longer counts as a conversion or due follow-up', () => {
+  const orphan = intake('orphan', {status: 'Approved', jobId: 'orphan'});
+  assert.equal(conversionMetrics([orphan], [], new Map(), now, 30).website.missingJob, 1);
+  const marked = {...orphan, isTestData: true, testLinkResolution: 'missingLinkedJob'};
+  assert.deepEqual(conversionMetrics([marked], [], new Map(), now, 30).website, {
+    received: 0, approved: 0, pending: 0, declined: 0, booked: 0, completed: 0, missingJob: 0, excluded: 1,
+  });
+  assert.equal(marked.status, 'Approved');
+  assert.equal(marked.jobId, 'orphan');
+  assert.equal(dueStage('intake', marked, null, now), null);
 });

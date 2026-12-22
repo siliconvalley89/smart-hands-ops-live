@@ -27,6 +27,24 @@ function linkedJob(kind, record, jobs) {
     ? (job.source === 'website' && job.websiteIntakeVersion === 3 ? job : null)
     : (job.source === 'quote' && job.quoteId === record.id ? job : null);
 }
+// Classify only an exact, same-ID website intake/job relation. A missing
+// document is distinct from a present but unrelated job. Never guess links.
+function intakeExclusionLink(id, intake, job, jobExists) {
+  if (!intake || intake.jobId !== id) return 'inconsistent';
+  if (jobExists) return job?.source === 'website' && job.websiteIntakeVersion === 3 ? 'linked' : 'inconsistent';
+  return intake.status === 'Approved' ? 'missing' : 'inconsistent';
+}
+function intakeExclusionDecision({ type, id, intake, job, jobExists, confirmedOrphan }) {
+  const link = intakeExclusionLink(id, intake, job, jobExists);
+  if (confirmedOrphan === true) {
+    // Never reclassify a now-existing or mismatched job under an orphan approval.
+    return type === 'intake' && link === 'missing' ? 'excludeOrphan' : 'block';
+  }
+  if (type === 'intake' && intake?.status === 'Approved' && link !== 'linked') {
+    return link === 'missing' ? 'confirmOrphan' : 'block';
+  }
+  return 'normal';
+}
 function isExcluded(kind, record, jobs) {
   return record.isTestData === true || linkedJob(kind, record, jobs)?.isTestData === true;
 }
@@ -110,4 +128,4 @@ function nextReview(draft, state, action, now, actor) {
   }
   return null;
 }
-module.exports = { DAY, MAX_AGE, LIMIT, SOURCE, DATE_FIELD, millis, linkedJob, isExcluded, conversionMetrics, dueStage, makeDraft, nextReview };
+module.exports = { DAY, MAX_AGE, LIMIT, SOURCE, DATE_FIELD, millis, linkedJob, intakeExclusionDecision, isExcluded, conversionMetrics, dueStage, makeDraft, nextReview };

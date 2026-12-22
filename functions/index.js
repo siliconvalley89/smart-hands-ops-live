@@ -15,6 +15,7 @@ const Stripe = require('stripe');
 const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession, demoPaymentRecord } = require('./stripe');
 const { validateWebsiteIntake, canonicalIntake, splitIntakeBilling, consentRecord, requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery } = require('./websiteIntake');
 const { normalizeEmail } = require('./emails');
+const { intakeExclusionDecision } = require('./leadPipeline');
 const { parseBillingContact, parseDeliveryContact, parseContactProfile, readContactContext, notificationRecipients, invoiceIdentityMatches, effectiveBillingContext, effectiveDeliveryContext, snapshotForInvoice } = require('./companyContacts');
 const { authTemplateId, canRequestVerification, nextVerificationWindow, verificationParams } = require('./authEmails');
 const { operationalTemplates } = require('./operationalEmails');
@@ -1187,9 +1188,23 @@ exports.excludeTestRecord = onCall(async request => {
     const intake = intakeDoc.data();
     if (request.data.type === 'job' ? !job : !intake) throw new HttpsError('not-found', 'Record not found.');
     const linked = job?.source === 'website' && job.websiteIntakeVersion === 3 && intake?.jobId === id;
-    if (request.data.type === 'intake' && intake.status === 'Approved' && !linked) {
+    // An approved intake whose exact same-ID job is absent can be classified
+    // after a separate explicit confirmation, without fabricating a job or
+    // modifying a different job. Firestore retries if the job appears mid-write.
+    if (request.data.type === 'intake' && intake.isTestData === true && !linked) return { excluded: true };
+    const decision = intakeExclusionDecision({
+      type: request.data.type, id, intake, job, jobExists: jobDoc.exists,
+      confirmedOrphan: request.data.confirmedOrphan,
+    });
+    if (decision === 'confirmOrphan') {
+      throw new HttpsError('failed-precondition',
+        'The exact linked job is missing. Confirm orphaned synthetic intake exclusion separately.',
+        { missingLinkedJob: true });
+    }
+    if (decision === 'block') {
       throw new HttpsError('failed-precondition', 'Review the linked job before classifying this intake.');
     }
+    const excludeOrphan = decision === 'excludeOrphan';
     const markJob = job && (request.data.type === 'job' || linked) && job.isTestData !== true;
     const markIntake = intake && (request.data.type === 'intake' || linked) && intake.isTestData !== true;
     if (!markJob && !markIntake) return { excluded: true };
@@ -1201,13 +1216,16 @@ exports.excludeTestRecord = onCall(async request => {
       if (keys.some(key => !Number.isInteger(stats.get(key)) || stats.get(key) < 1)) {
         throw new HttpsError('failed-precondition', 'Intake counters require reconciliation.');
       }
-      tx.update(intakeRef, { ...marker, deliveryDueAt: null, ...(intake.status === 'Pending review' ? { status: 'Excluded test', testOriginalStatus: intake.status } : {}) });
+      tx.update(intakeRef, { ...marker, deliveryDueAt: null,
+        ...(excludeOrphan ? { testOriginalStatus: intake.status, testLinkResolution: 'missingLinkedJob' } : {}),
+        ...(intake.status === 'Pending review' ? { status: 'Excluded test', testOriginalStatus: intake.status } : {}) });
       tx.set(statsRef, Object.fromEntries(keys.map(key => [key, FieldValue.increment(-1)])), { merge: true });
     }
     if (markJob) tx.update(jobRef, marker);
     tx.create(audit, { entityType: markJob ? 'job' : 'intake', ...(markJob ? { jobId: id } : {}),
       action: 'testDataExcluded', actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp(),
-      details: { recordId: id, jobExcluded: Boolean(markJob), intakeExcluded: Boolean(markIntake) } });
+      details: { recordId: id, jobExcluded: Boolean(markJob), intakeExcluded: Boolean(markIntake),
+        ...(excludeOrphan ? { missingLinkedJobId: id, orphanConfirmed: true } : {}) } });
     return { excluded: true };
   });
 });

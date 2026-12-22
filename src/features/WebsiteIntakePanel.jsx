@@ -14,6 +14,7 @@ function IntakeCard({ item, isAdmin }) {
   const [verified, setVerified] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [orphanConfirmation, setOrphanConfirmation] = useState(false);
   const resolve = async (action) => {
     setBusy(true);
     setError('');
@@ -23,14 +24,20 @@ function IntakeCard({ item, isAdmin }) {
       setError(err.message || 'Unable to resolve request.');
     } finally { setBusy(false); }
   };
-  const markTest = async () => {
-    if (!window.confirm('Confirm this request is synthetic. Exclude it and any linked job from intake and financial reports. Records will be retained.')) return;
+  const markTest = async (confirmedOrphan = false) => {
+    const message = confirmedOrphan
+      ? 'The exact linked job is missing. Confirm this is a synthetic request, and exclude the intake only. Its approved status, job reference and history will be retained. No job will be created or modified.'
+      : 'Confirm this request is synthetic. Exclude it and any linked job from intake and financial reports. Records will be retained.';
+    if (!window.confirm(message)) return;
     setBusy(true);
     setError('');
+    setOrphanConfirmation(false);
     try {
-      await httpsCallable(functions, 'excludeTestRecord')({ type: 'intake', id: item.id, confirmed: true });
-    } catch (err) { setError(err.message || 'Unable to exclude test data.'); }
-    finally { setBusy(false); }
+      await httpsCallable(functions, 'excludeTestRecord')({ type: 'intake', id: item.id, confirmed: true, confirmedOrphan });
+    } catch (err) {
+      setOrphanConfirmation(err.details?.missingLinkedJob === true);
+      setError(err.message || 'Unable to exclude test data.');
+    } finally { setBusy(false); }
   };
   const requestedWindow = [item.preferredStartDate, item.preferredStartTime, item.preferredEndTime && '– ' + item.preferredEndTime + (item.preferredEndTime < item.preferredStartTime ? ' (next day)' : ''), item.preferredStartTime && item.preferredTimeZone].filter(Boolean).join(' ');
   return (
@@ -57,8 +64,10 @@ function IntakeCard({ item, isAdmin }) {
       <p className="text-sm text-slate-300">Email delivery: Customer — {item.delivery?.customer?.state || 'Unknown'} · Management — {item.delivery?.management?.state || 'Unknown'}</p>
       {item.status === 'Approved' && <p className="text-sm">Job: {item.jobId} · Approved contact: {item.verifiedClientEmail}</p>}
       {item.isTestData && <p className="text-amber-300 text-sm">Synthetic test request — excluded from counts</p>}
-      {isAdmin && !item.isTestData && <button type="button" disabled={busy} onClick={markTest} className="text-sm text-slate-400 hover:text-amber-300">Exclude synthetic test request</button>}
+      {isAdmin && !item.isTestData && <button type="button" disabled={busy} onClick={() => markTest()} className="text-sm text-slate-400 hover:text-amber-300">Exclude synthetic test request</button>}
+      {item.isTestData && item.testLinkResolution === 'missingLinkedJob' && <p className="text-sm text-slate-400">Linked job was missing when this synthetic request was excluded. Original approval and reference retained.</p>}
       {error && <p role="alert" className="text-red-300 text-sm">{error}</p>}
+      {isAdmin && !item.isTestData && orphanConfirmation && <button type="button" disabled={busy} onClick={() => markTest(true)} className="rounded-xl border border-amber-600 px-3 py-2 text-sm font-semibold text-amber-300">Exclude orphaned synthetic request only</button>}
       {isAdmin && !item.isTestData && item.status === 'Pending review' && (
         <div className="grid gap-2 border-t border-slate-700 pt-3">
           <label className="grid gap-1 text-sm">Verified client email

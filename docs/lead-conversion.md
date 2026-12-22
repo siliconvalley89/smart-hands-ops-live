@@ -15,6 +15,11 @@ outbound email, SMS, push, or invoice calls in the lead pipeline.
 - Only explicit test markers are excluded (including correctly linked test jobs).
   Use Incoming requests, Jobs and Quotes to classify known synthetic records.
   Do not classify genuine business records or guess based on email/name.
+- If an approved synthetic intake's exact same-ID job is absent, the server requires
+  separate confirmation to exclude the intake alone. The original approved status,
+  job reference, delivery history and audit entry remain; both intake counters
+  are decremented transactionally. A present but inconsistent job is never
+  eligible for this repair; the server rechecks existence on confirmation.
 - Reports show missing/inconsistent links and refuse to show truncated data if either
   source has more than 500 records in the reporting period.
 - This phase does not measure website visitors or ad attribution and does not infer
