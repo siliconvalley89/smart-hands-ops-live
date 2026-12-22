@@ -100,23 +100,74 @@ function requestedWindow(data) {
 
 const DELIVERY_LEASE = 10 * 60 * 1000;
 const DELIVERY_CHANNELS = ['customer', 'management'];
-const initialDelivery = (now) => Object.fromEntries(DELIVERY_CHANNELS.map(channel => [channel, { state: 'pending', attempts: 0, dueAt: now }]));
+const MANAGEMENT_EMAIL = 'info@siliconvalleysmarthands.com';
+const initialDelivery = (now) => Object.fromEntries(DELIVERY_CHANNELS.map(channel => [channel, { state: 'pending', attempts: 0, dueAt: now, revision: 0 }]));
 function deliveryDueAt(delivery) {
   const times = DELIVERY_CHANNELS.map(channel => delivery[channel]?.dueAt).filter(Number.isFinite);
   return times.length ? Math.min(...times) : null;
 }
+const advanceDelivery = (channel, changes, now) => ({
+  ...channel, ...changes, revision: (channel.revision ?? 0) + 1, updatedAt: now,
+});
 function claimDelivery(channel, now, token) {
   if (!channel || !Number.isFinite(channel.dueAt) || channel.dueAt > now) return null;
   // A crash or ambiguous provider outcome may have sent the email: do not automatically resend.
-  if (channel.state === 'sending') return { ...channel, state: 'unknown', dueAt: null, token: null };
+  if (channel.state === 'sending') return advanceDelivery(channel, { state: 'unknown', failureReason: 'leaseExpired', dueAt: null, token: null }, now);
   if (!['pending', 'retry'].includes(channel.state)) return null;
-  return { state: 'sending', attempts: channel.attempts + 1, token, dueAt: now + DELIVERY_LEASE };
+  return advanceDelivery(channel, { state: 'sending', attempts: channel.attempts + 1, token, dueAt: now + DELIVERY_LEASE }, now);
 }
 function completeDelivery(channel, token, outcome, now) {
   if (channel?.state !== 'sending' || channel.token !== token) return null;
-  if (outcome === 'sent') return { ...channel, state: 'sent', dueAt: null, token: null };
-  if (outcome === 'rateLimit' && channel.attempts < 3) return { ...channel, state: 'retry', dueAt: now + channel.attempts * 5 * 60 * 1000, token: null };
-  return { ...channel, state: outcome === 'unknown' ? 'unknown' : 'failed', dueAt: null, token: null };
+  if (outcome === 'sent' || outcome === 'simulated') return advanceDelivery(channel, { state: outcome, failureReason: null, dueAt: null, token: null }, now);
+  if (outcome === 'rateLimit' && channel.attempts < 3 && !channel.manualRetryCount) {
+    return advanceDelivery(channel, { state: 'retry', failureReason: 'rateLimit', dueAt: now + channel.attempts * 5 * 60 * 1000, token: null }, now);
+  }
+  return advanceDelivery(channel, { state: outcome === 'unknown' ? 'unknown' : 'failed', failureReason: outcome, dueAt: null, token: null }, now);
 }
 
-module.exports = { requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery, validateWebsiteIntake, canonicalIntake, splitIntakeBilling, consentRecord, SMS_CONSENT_VERSION, SMS_CONSENT_DISCLOSURE };
+// Only use a confirmed HTTP 429 for automatic or administrator-approved retry.
+// Timeouts, connection errors and server errors have ambiguous delivery outcomes.
+function websiteDeliveryOutcome(error) {
+  const status = /^EmailJS (\d{3}):/.exec(error?.message || '')?.[1];
+  if (status === '429') return 'rateLimit';
+  if (status && /^4\d\d$/.test(status) && status !== '408') return 'failed';
+  return 'unknown';
+}
+function websiteDeliveryRecipient(intake, channel) {
+  if (channel === 'management') return MANAGEMENT_EMAIL;
+  if (channel !== 'customer') return '';
+  const email = intake?.email;
+  return typeof email === 'string' && email.length <= 254 && EMAIL_PATTERN.test(email) ? email : '';
+}
+
+// Server-authorized recovery is limited to one extra attempt for a recorded
+// provider rate limit on a still-pending request. Legacy failures lacking
+// classification and ambiguous deliveries can only be reviewed and closed.
+function reviewIntakeDelivery(intake, { channel, action, revision, recipient }, now) {
+  if (!intake || intake.isTestData === true || !DELIVERY_CHANNELS.includes(channel)) return null;
+  const state = intake.delivery?.[channel];
+  if (!state || !['failed', 'unknown'].includes(state.state) || (state.revision ?? 0) !== revision) return null;
+  if (action === 'close') return advanceDelivery(state, { state: 'reviewed', dueAt: null, token: null, reviewedFrom: state.state }, now);
+  const currentRecipient = websiteDeliveryRecipient(intake, channel);
+  if (action !== 'retry' || intake.status !== 'Pending review' || state.state !== 'failed' ||
+      state.failureReason !== 'rateLimit' || state.attempts !== 3 || (state.manualRetryCount ?? 0) !== 0 ||
+      !currentRecipient || currentRecipient !== recipient) return null;
+  return advanceDelivery(state, { state: 'retry', dueAt: now, token: null,
+    manualRetryCount: 1, recoveryRecipient: currentRecipient }, now);
+}
+
+function claimIntakeDelivery(intake, channel, now, token) {
+  if (!intake || intake.isTestData === true || !DELIVERY_CHANNELS.includes(channel)) return null;
+  const state = intake.delivery?.[channel];
+  if (['pending', 'retry'].includes(state?.state) && !websiteDeliveryRecipient(intake, channel)) {
+    return advanceDelivery(state, { state: 'failed', failureReason: 'invalidRecipient', dueAt: null, token: null }, now);
+  }
+  if (state?.state === 'retry' && state.manualRetryCount > 0 &&
+      (intake.status !== 'Pending review' || !websiteDeliveryRecipient(intake, channel) ||
+       state.recoveryRecipient !== websiteDeliveryRecipient(intake, channel))) {
+    return advanceDelivery(state, { state: 'failed', failureReason: 'recoveryBlocked', dueAt: null, token: null }, now);
+  }
+  return claimDelivery(state, now, token);
+}
+
+module.exports = { requestedWindow, DELIVERY_CHANNELS, MANAGEMENT_EMAIL, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery, websiteDeliveryOutcome, websiteDeliveryRecipient, reviewIntakeDelivery, claimIntakeDelivery, validateWebsiteIntake, canonicalIntake, splitIntakeBilling, consentRecord, SMS_CONSENT_VERSION, SMS_CONSENT_DISCLOSURE };

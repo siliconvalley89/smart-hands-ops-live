@@ -13,7 +13,7 @@ const { reminderStageFor } = require('./reminders');
 const { quoteTotalCents, quoteAcceptProblem, buildQuoteJob } = require('./quote');
 const Stripe = require('stripe');
 const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession, demoPaymentRecord } = require('./stripe');
-const { validateWebsiteIntake, canonicalIntake, splitIntakeBilling, consentRecord, requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery } = require('./websiteIntake');
+const { validateWebsiteIntake, canonicalIntake, splitIntakeBilling, consentRecord, requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimIntakeDelivery, completeDelivery, websiteDeliveryOutcome, websiteDeliveryRecipient, reviewIntakeDelivery } = require('./websiteIntake');
 const { normalizeEmail } = require('./emails');
 const { intakeExclusionDecision } = require('./leadPipeline');
 const { parseBillingContact, parseDeliveryContact, parseContactProfile, readContactContext, notificationRecipients, invoiceIdentityMatches, effectiveBillingContext, effectiveDeliveryContext, snapshotForInvoice } = require('./companyContacts');
@@ -2286,10 +2286,11 @@ exports.resolveWebsiteIntake = onCall(async (request) => {
 // Durable per-recipient queue; a retry never resends a successful recipient.
 // Only confirmed provider rate limits retry automatically; ambiguous results
 // are exposed for management review rather than risking duplicate messages.
-async function processWebsiteIntakeDelivery(ref) {
+async function processWebsiteIntakeDelivery(ref, channels = DELIVERY_CHANNELS) {
+  if (!isLive() && !isDemo()) return;
   const db = getFirestore();
-  const templates = await configuredOperationalTemplates(db, emailjsTemplateId.value().trim());
-  await Promise.allSettled(DELIVERY_CHANNELS.map(async (channel) => {
+  const templates = isLive() ? await configuredOperationalTemplates(db, emailjsTemplateId.value().trim()) : null;
+  await Promise.allSettled(channels.map(async (channel) => {
     const token = crypto.randomUUID();
     const claimed = await db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
@@ -2297,7 +2298,7 @@ async function processWebsiteIntakeDelivery(ref) {
       const data = snap.data();
       if (data.isTestData === true) return null;
       const delivery = { ...data.delivery };
-      const next = claimDelivery(delivery[channel], Date.now(), token);
+      const next = claimIntakeDelivery(data, channel, Date.now(), token);
       if (!next) return null;
       delivery[channel] = next;
       tx.update(ref, { delivery, deliveryDueAt: deliveryDueAt(delivery) });
@@ -2307,10 +2308,15 @@ async function processWebsiteIntakeDelivery(ref) {
     const customer = channel === 'customer';
     let outcome = 'sent';
     try {
-      await sendEmailJs(
+      if (!isLive()) {
+        // Demo recovery uses the outbound guard; never access real provider credentials.
+        await outbound.simulate('email', { summary: 'Website intake recovery (simulated)',
+          recipientEmails: [websiteDeliveryRecipient(claimed, channel)] });
+        outcome = 'simulated';
+      } else await sendEmailJs(
         emailjsServiceId.value().trim(), templates[customer ? 'customer' : 'management'],
         emailjsPublicKey.value().trim(), emailjsPrivateKey.value().trim(), {
-          to_email: customer ? claimed.email : 'info@siliconvalleysmarthands.com',
+          to_email: websiteDeliveryRecipient(claimed, channel),
           to_name: customer ? 'Customer' : 'SVSH management',
           job_status: customer ? 'Request received' : 'New website request',
           // No unverified location, scope or client identity in outgoing email.
@@ -2321,8 +2327,7 @@ async function processWebsiteIntakeDelivery(ref) {
           job_id: ref.id,
         });
     } catch (err) {
-      outcome = /^EmailJS 429:/.test(err.message) ? 'rateLimit'
-        : /^EmailJS 4\d\d:/.test(err.message) ? 'failed' : 'unknown';
+      outcome = websiteDeliveryOutcome(err);
       console.error('Website intake notification failed', ref.id, channel, outcome);
     }
     await db.runTransaction(async (tx) => {
@@ -2336,6 +2341,40 @@ async function processWebsiteIntakeDelivery(ref) {
     });
   }));
 }
+
+// Recovery decisions are transactional and audited, with no caller-supplied
+// destination or content. The live scheduler, not the callable, sends queued retries.
+exports.reviewWebsiteIntakeDelivery = onCall(async request => {
+  requireVerifiedAdmin(request);
+  if (!isLive() && !isDemo()) throw new HttpsError('failed-precondition', 'Unsupported project.');
+  const { channel, action, revision, recipient, confirmed } = request.data || {};
+  const intakeId = requiredDocumentId(request.data?.intakeId);
+  if (!DELIVERY_CHANNELS.includes(channel) || !['retry', 'close'].includes(action) ||
+      !Number.isSafeInteger(revision) || revision < 0 || confirmed !== true ||
+      (action === 'retry' && (typeof recipient !== 'string' || recipient.length > 254))) {
+    throw new HttpsError('invalid-argument', 'Confirm the delivery recovery decision.');
+  }
+  const db = getFirestore();
+  const ref = db.collection('websiteIntakes').doc(intakeId);
+  const audit = db.collection('auditLog').doc();
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError('not-found', 'Website request not found.');
+    const intake = snap.data();
+    const next = reviewIntakeDelivery(intake, { channel, action, revision, recipient }, Date.now());
+    if (!next) throw new HttpsError('failed-precondition', 'Delivery changed or is ineligible. Refresh and review again.');
+    const delivery = { ...intake.delivery, [channel]: next };
+    tx.update(ref, { delivery, deliveryDueAt: deliveryDueAt(delivery) });
+    tx.create(audit, { entityType: 'intake', action: action === 'retry' ? 'notificationRetryQueued' : 'notificationReviewClosed',
+      actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp(),
+      details: { recordId: intakeId, channel, previousState: intake.delivery[channel].state,
+        attemptCount: Number.isSafeInteger(next.attempts) ? next.attempts : null, revision: next.revision } });
+  });
+  // Demo has no live intake scheduler: exercise the single claimed recipient
+  // using the existing simulated-send outbox. Never run this branch in production.
+  if (isDemo() && action === 'retry') await processWebsiteIntakeDelivery(ref, [channel]);
+  return { ok: true };
+});
 
 exports.notifyWebsiteIntake = onDocumentCreated({
   document: 'websiteIntakes/{intakeId}',
