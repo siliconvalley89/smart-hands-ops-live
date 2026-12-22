@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { addDoc, collection, deleteDoc, doc, updateDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { httpsCallable } from 'firebase/functions';
+import { db, functions } from '../firebase';
 import useQuotes from '../hooks/useQuotes';
 import { isQuoteExpired, quoteTotal } from '../lib/quotes';
 import { normalizeEmail } from '../lib/emails';
@@ -176,8 +177,18 @@ export default function QuotesPanel({ email, isAdmin }) {
     }
   };
 
-  const statusLabel = (quote) => (quote.status === 'Sent' && isQuoteExpired(quote) ? 'Expired' : quote.status);
-  const openCount = quotes.filter((quote) => quote.status === 'Sent' && !isQuoteExpired(quote)).length;
+  const markTest = async (quote) => {
+    if (!window.confirm('Confirm this is a synthetic quote. Exclude it and its linked job from reporting, retain the records, and withdraw the quote if still open.')) return;
+    try {
+      await httpsCallable(functions, 'excludeTestRecord')({ type: 'quote', id: quote.id, confirmed: true });
+      setMessage('Synthetic quote excluded.');
+    } catch (err) {
+      setMessage(err.message || 'Unable to exclude quote.');
+    }
+  };
+
+  const statusLabel = (quote) => quote.isTestData === true ? 'Excluded test' : (quote.status === 'Sent' && isQuoteExpired(quote) ? 'Expired' : quote.status);
+  const openCount = quotes.filter((quote) => !quote.isTestData && quote.status === 'Sent' && !isQuoteExpired(quote)).length;
   const formTotal = form
     ? quoteTotal(form.lines.map((line) => ({ qty: Number(line.qty) || 0, unitPrice: Number(line.unitPrice) || 0 })), Number(form.serviceFee) || 0)
     : 0;
@@ -316,13 +327,14 @@ export default function QuotesPanel({ email, isAdmin }) {
                       <td className={`px-3 py-2 font-semibold ${STATUS_CLASS[quote.status] || ''}`}>{statusLabel(quote)}</td>
                       <td className="px-3 py-2 text-right whitespace-nowrap">
                         <div className="flex justify-end gap-2">
-                          {quote.status === 'Draft' && (
+                          {!quote.isTestData && quote.status === 'Draft' && (
                             <button type="button" onClick={() => openForm(quote)} className="rounded-xl border border-slate-600 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800 transition">Edit</button>
                           )}
-                          {quote.status === 'Sent' && (
+                          {!quote.isTestData && quote.status === 'Sent' && (
                             <button type="button" onClick={() => withdraw(quote)} className="rounded-xl border border-slate-600 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800 transition">Withdraw</button>
                           )}
-                          {quote.status === 'Draft' && isAdmin && (
+                          {isAdmin && !quote.isTestData && <button type="button" className="text-xs text-slate-400 hover:text-amber-300" onClick={() => markTest(quote)}>Exclude test</button>}
+                          {!quote.isTestData && quote.status === 'Draft' && isAdmin && (
                             <button type="button" onClick={() => deleteDraft(quote)} className="rounded-xl border border-rose-700 px-3 py-1 text-xs text-rose-300 hover:bg-rose-950 transition">Delete</button>
                           )}
                         </div>

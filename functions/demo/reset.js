@@ -19,7 +19,7 @@ const MEDIA_DIR = path.join(__dirname, 'media');
 const WIPE_COLLECTIONS = Object.freeze([
   'jobs', 'jobBilling', 'invoiceBilling', 'parts', 'stockEvents', 'quotes', 'maintenanceContracts',
   'rescheduleRequests', 'reviews', 'smsConsents', 'auditLog', 'demoOutbox', 'badges', 'technicians',
-  'websiteIntakeLimits', 'companies',
+  'websiteIntakeLimits', 'companies', 'leadFollowups', 'leadPipelineDaily',
 ]);
 
 // Independent batches, committed in parallel.

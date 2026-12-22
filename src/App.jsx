@@ -70,6 +70,7 @@ const ReceivablesSection = lazy(() => import('./features/ReceivablesSection'));
 const Accounts = lazy(() => import('./features/Accounts'));
 const AuditLog = lazy(() => import('./features/AuditLog'));
 const TimesheetExport = lazy(() => import('./features/TimesheetExport'));
+const LeadPipelinePanel = lazy(() => import('./features/LeadPipelinePanel'));
 const ReportsPanel = lazy(() => import('./features/ReportsPanel'));
 const PartsInventory = lazy(() => import('./features/PartsInventory'));
 // Demo builds only; Vite drops this import from production bundles.
@@ -1070,7 +1071,7 @@ function App() {
     { key: 'jobs', label: 'Jobs' },
     { key: 'intake', label: 'Incoming requests' },
     { key: 'quotes', label: 'Quotes' },
-    ...(isAdmin ? [{ key: 'contracts', label: 'Contracts' }, { key: 'money', label: 'Money' }, { key: 'reviews', label: 'Reviews' }] : []),
+    ...(isAdmin ? [{ key: 'leads', label: 'Leads & conversion' }, { key: 'contracts', label: 'Contracts' }, { key: 'money', label: 'Money' }, { key: 'reviews', label: 'Reviews' }] : []),
     { key: 'team', label: 'Team & tools' },
     ...(SimulatedNotifications && isAdmin ? [{ key: 'simulated', label: 'Simulated sends' }] : []),
   ];
@@ -1561,6 +1562,7 @@ function App() {
         {isAdmin && showStaffTab('money') && <Suspense fallback={LazyFallback}><ReportsPanel /></Suspense>}
         {isAdmin && showStaffTab('team') && <Suspense fallback={LazyFallback}><PartsInventory parts={parts} /></Suspense>}
         {canStaffManage && showStaffTab('quotes') && <QuotesPanel email={firebaseUser?.email || ''} isAdmin={isAdmin} />}
+        {isAdmin && showStaffTab('leads') && <Suspense fallback={LazyFallback}><LeadPipelinePanel /></Suspense>}
         {isAdmin && showStaffTab('reviews') && <ReviewsPanel email={firebaseUser?.email || ''} />}
         {SimulatedNotifications && isAdmin && showStaffTab('simulated') && (
           <Suspense fallback={LazyFallback}><SimulatedNotifications /></Suspense>

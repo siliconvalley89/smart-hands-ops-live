@@ -1146,11 +1146,37 @@ exports.setInvoiceDeliveryContact = onCall(async request => {
 // or deleted. A website intake and its approved job are classified together.
 exports.excludeTestRecord = onCall(async request => {
   requireVerifiedAdmin(request);
-  if (request.data?.confirmed !== true || !['job', 'intake'].includes(request.data?.type)) {
+  if (request.data?.confirmed !== true || !['job', 'intake', 'quote'].includes(request.data?.type)) {
     throw new HttpsError('invalid-argument', 'Confirm the record is synthetic.');
   }
   const id = requiredDocumentId(request.data.id);
   const db = getFirestore();
+  if (request.data.type === 'quote') {
+    const ref = db.collection('quotes').doc(id);
+    return db.runTransaction(async tx => {
+      const snap = await tx.get(ref);
+      const quote = snap.data();
+      if (!quote) throw new HttpsError('not-found', 'Quote not found.');
+      if (quote.isTestData === true) return { excluded: true };
+      let linked = null;
+      if (quote.status === 'Accepted' || quote.jobId) {
+        if (!quote.jobId) throw new HttpsError('failed-precondition', 'Review the linked job before classifying this quote.');
+        linked = await tx.get(db.collection('jobs').doc(requiredDocumentId(quote.jobId)));
+        if (!linked.exists || linked.get('source') !== 'quote' || linked.get('quoteId') !== id) {
+          throw new HttpsError('failed-precondition', 'Review the linked job before classifying this quote.');
+        }
+      }
+      const marker = { isTestData: true, testDataMarkedBy: request.auth.token.email, testDataMarkedAt: FieldValue.serverTimestamp() };
+      // Withdraw open synthetic quotes to prevent further client acceptance.
+      tx.update(ref, { ...marker, testOriginalStatus: quote.status,
+        ...(['Draft', 'Sent'].includes(quote.status) ? { status: 'Withdrawn' } : {}) });
+      if (linked && linked.get('isTestData') !== true) tx.update(linked.ref, marker);
+      tx.create(db.collection('auditLog').doc(), { entityType: 'quote', action: 'testDataExcluded',
+        actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp(),
+        details: { recordId: id, quoteExcluded: true, linkedJobExcluded: Boolean(linked) } });
+      return { excluded: true };
+    });
+  }
   const jobRef = db.collection('jobs').doc(id);
   const intakeRef = db.collection('websiteIntakes').doc(id);
   const statsRef = db.collection('websiteIntakeStats').doc('summary');
@@ -1184,6 +1210,33 @@ exports.excludeTestRecord = onCall(async request => {
       details: { recordId: id, jobExcluded: Boolean(markJob), intakeExcluded: Boolean(markIntake) } });
     return { excluded: true };
   });
+});
+
+// Private, approval-first lead workflow. The scheduler only prepares counts;
+// neither approval nor logging a manual send invokes an outbound provider.
+const { loadPipeline, scanPipeline, reviewFollowup } = require('./leadPipelineStore');
+exports.getLeadPipeline = onCall(async request => {
+  requireVerifiedAdmin(request);
+  const days = request.data?.days;
+  if (![30, 90, 365].includes(days)) throw new HttpsError('invalid-argument', 'Choose a supported reporting period.');
+  return loadPipeline(getFirestore(), days);
+});
+exports.reviewLeadFollowup = onCall(async request => {
+  requireVerifiedAdmin(request);
+  const { kind, id, action, revision, recipient, confirmed } = request.data || {};
+  if (!['intake', 'quote'].includes(kind) || !['approve', 'sent', 'suppress'].includes(action) ||
+      !Number.isSafeInteger(revision) || revision < 0 || confirmed !== true ||
+      (action !== 'suppress' && typeof recipient !== 'string')) {
+    throw new HttpsError('invalid-argument', 'Confirm the intended follow-up action.');
+  }
+  const ok = await reviewFollowup(getFirestore(), {
+    kind, id: requiredDocumentId(id), action, revision, recipient, actor: request.auth.token.email,
+  });
+  if (!ok) throw new HttpsError('failed-precondition', 'This follow-up has changed. Refresh and review it again.');
+  return { ok: true };
+});
+exports.prepareLeadFollowups = onSchedule({ schedule: '0 9 * * 1-5', timeZone: 'America/Los_Angeles' }, async () => {
+  if (isLive()) await scanPipeline(getFirestore());
 });
 
 // Freeze the bill-to identity before the admin builds a new PDF. A failed upload
@@ -1577,6 +1630,7 @@ exports.acceptQuote = onCall(async (request) => {
     if (!ownsRecord(client.user, client.email, quote)) {
       throw new HttpsError('permission-denied', 'This quote is not yours.');
     }
+    if (quote.isTestData === true) throw new HttpsError('failed-precondition', 'Synthetic quotes cannot be accepted.');
     const problem = quoteAcceptProblem(quote, now.getTime());
     if (problem) throw new HttpsError('failed-precondition', problem);
 
