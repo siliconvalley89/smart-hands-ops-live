@@ -54,12 +54,23 @@ describe('getReceivableStatus', () => {
 });
 
 describe('getInvoiceDueMillis', () => {
-  it('is 30 days after sign-off', () => {
+  it('keeps legacy issued invoice dates at 30 days after sign-off', () => {
     const signedOff = signedOffDaysAgo(3);
     expect(getInvoiceDueMillis({ adminSignedOffAt: signedOff })).toBe(signedOff.getTime() + 30 * DAY);
   });
 
   it('is null without a sign-off', () => {
     expect(getInvoiceDueMillis({})).toBeNull();
+  });
+});
+
+describe('new invoice issue dates', () => {
+  it('uses the immutable invoice due date instead of an earlier work signoff', () => {
+    const issued = signedOffDaysAgo(5);
+    const due = new Date(issued.getTime() + 30 * DAY);
+    const row = job({ adminSignedOffAt: signedOffDaysAgo(50), invoiceIssuedAt: issued, invoiceDueAt: due });
+    expect(getInvoiceDueMillis(row)).toBe(due.getTime());
+    expect(getReceivableStatus(row, [], NOW).daysOverdue).toBe(0);
+    expect(getReceivableStatus(row, [], due.getTime() + DAY).daysOverdue).toBe(1);
   });
 });

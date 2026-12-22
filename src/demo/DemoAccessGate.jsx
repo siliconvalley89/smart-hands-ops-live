@@ -3,7 +3,7 @@ import { KeyRound, LogIn } from 'lucide-react';
 import { demoErrorMessage, signInAsPersona, unlockDemo, useDemoSession } from './demoSession';
 
 // Demo builds replace the email/password login with a shared access code and one-click personas.
-export default function DemoAccessGate() {
+export default function DemoAccessGate({ footer }) {
   const { personas } = useDemoSession();
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState('');
@@ -35,7 +35,7 @@ export default function DemoAccessGate() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center gap-4 p-4">
       <div className="max-w-2xl w-full bg-slate-900 border border-slate-700 rounded-3xl p-8 shadow-2xl">
         <div className="mb-6 flex items-center gap-3">
           <div className="bg-amber-500 p-3 rounded-xl text-slate-950"><KeyRound size={24} /></div>
@@ -86,6 +86,7 @@ export default function DemoAccessGate() {
           </div>
         )}
       </div>
+      {footer}
     </div>
   );
 }

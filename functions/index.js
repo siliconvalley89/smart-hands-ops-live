@@ -10,7 +10,8 @@ const { getMessaging } = require('firebase-admin/messaging');
 const crypto = require('crypto');
 const { partStockAdjustments, stockChangeAlerts } = require('./stock');
 const { reminderStageFor } = require('./reminders');
-const { quoteTotalCents, quoteAcceptProblem, buildQuoteJob } = require('./quote');
+const { quoteTotalCents, quoteAcceptProblem, termsAcceptanceProblem, quoteTermsReceipt, buildQuoteJob } = require('./quote');
+const { invoiceDueMillis, hasIssueTerms } = require('./invoiceTerms');
 const Stripe = require('stripe');
 const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession, demoPaymentRecord } = require('./stripe');
 const { validateWebsiteIntake, canonicalIntake, splitIntakeBilling, consentRecord, requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimIntakeDelivery, completeDelivery, websiteDeliveryOutcome, websiteDeliveryRecipient, reviewIntakeDelivery } = require('./websiteIntake');
@@ -840,15 +841,14 @@ async function getInvoiceBalance(jobId, transaction) {
   return { billing, balance: Math.max(0, totalCents - paidCents) / 100 };
 }
 
-// Match src/lib/payments.js: Net 30 from sign-off, then full elapsed days.
+// Match src/lib/payments.js: new invoice due date; legacy issued invoices retain signoff-based aging.
 // Reserve before sending. Never call EmailJS inside a retryable transaction.
 async function reserveReminder(db, jobRef, now) {
   return db.runTransaction(async (tx) => {
     const job = (await tx.get(jobRef)).data();
     if (job?.invoiceSent !== true || job.isTestData === true) return null;
-    const signedOff = job.adminSignedOffAt?.toMillis?.();
-    if (!Number.isFinite(signedOff)) return null;
-    const dueMs = signedOff + NET_TERMS_DAYS * DAY_MS;
+    const dueMs = invoiceDueMillis(job);
+    if (dueMs === null) return null;
     if (now <= dueMs) return null;
     const daysOverdue = Math.floor((now - dueMs) / DAY_MS);
 
@@ -891,45 +891,52 @@ exports.sendPaymentReminders = onSchedule(
 
     const cutoff = Timestamp.fromMillis(now - NET_TERMS_DAYS * DAY_MS);
     const overdue = [];
-    let lastDoc = null;
-    for (;;) {
-      let pageQuery = db.collection('jobs')
-        .where('adminSignedOffAt', '<', cutoff)
-        .orderBy('adminSignedOffAt')
-        .limit(REMINDER_PAGE_SIZE);
-      if (lastDoc) pageQuery = pageQuery.startAfter(lastDoc);
-      const page = await pageQuery.get();
+    // Separately scan legacy signoff candidates and explicitly dated new invoices.
+    // Both use single-field indexes; the disjoint cohorts prevent duplicate digest rows.
+    for (const scan of [
+      { field: 'adminSignedOffAt', cutoff, explicit: false },
+      { field: 'invoiceDueAt', cutoff: Timestamp.fromMillis(now), explicit: true },
+    ]) {
+      let lastDoc = null;
+      for (;;) {
+        let pageQuery = db.collection('jobs')
+          .where(scan.field, '<', scan.cutoff)
+          .orderBy(scan.field)
+          .limit(REMINDER_PAGE_SIZE);
+        if (lastDoc) pageQuery = pageQuery.startAfter(lastDoc);
+        const page = await pageQuery.get();
 
-      for (const jobDoc of page.docs) {
-        if (jobDoc.data().invoiceSent !== true) continue;
-        try {
-          const item = await reserveReminder(db, jobDoc.ref, now);
-          if (!item) continue;
-          overdue.push(item);
-          const { job, stage, daysOverdue, balance, billingEmail, billingName } = item;
-          if (!stage) continue;
-          await sendEmailJs(serviceId, templateId, publicKey, privateKey, {
-            to_email:       billingEmail,
-            to_name:        billingName,
-            job_status:     'Payment reminder',
-            job_task:       job.task || '',
-            job_location:   job.location || '',
-            tech_name:      '',
-            status_message: reminderMessage(REMINDER_STAGES[stage - 1], daysOverdue, balance),
-            job_id:         jobDoc.id,
-          });
-          await db.collection('jobBilling').doc(jobDoc.id).set({
-            paymentReminderStage: stage,
-            paymentReminderPending: null,
-            paymentRemindedAt: new Date(),
-          }, { merge: true });
-        } catch (err) {
-          console.error(`Payment reminder failed for job ${jobDoc.id}. Check delivery before clearing any pending claim:`, err.message);
+        for (const jobDoc of page.docs) {
+          if (jobDoc.data().invoiceSent !== true || hasIssueTerms(jobDoc.data()) !== scan.explicit) continue;
+          try {
+            const item = await reserveReminder(db, jobDoc.ref, now);
+            if (!item) continue;
+            overdue.push(item);
+            const { job, stage, daysOverdue, balance, billingEmail, billingName } = item;
+            if (!stage) continue;
+            await sendEmailJs(serviceId, templateId, publicKey, privateKey, {
+              to_email:       billingEmail,
+              to_name:        billingName,
+              job_status:     'Payment reminder',
+              job_task:       job.task || '',
+              job_location:   job.location || '',
+              tech_name:      '',
+              status_message: reminderMessage(REMINDER_STAGES[stage - 1], daysOverdue, balance),
+              job_id:         jobDoc.id,
+            });
+            await db.collection('jobBilling').doc(jobDoc.id).set({
+              paymentReminderStage: stage,
+              paymentReminderPending: null,
+              paymentRemindedAt: new Date(),
+            }, { merge: true });
+          } catch (err) {
+            console.error(`Payment reminder failed for job ${jobDoc.id}. Check delivery before clearing any pending claim:`, err.message);
+          }
         }
-      }
 
-      if (page.size < REMINDER_PAGE_SIZE) break;
-      lastDoc = page.docs[page.docs.length - 1];
+        if (page.size < REMINDER_PAGE_SIZE) break;
+        lastDoc = page.docs[page.docs.length - 1];
+      }
     }
 
     if (overdue.length === 0) return;
@@ -1681,6 +1688,8 @@ exports.acceptQuote = onCall(async (request) => {
       throw new HttpsError('permission-denied', 'This quote is not yours.');
     }
     if (quote.isTestData === true) throw new HttpsError('failed-precondition', 'Synthetic quotes cannot be accepted.');
+    const termsProblem = termsAcceptanceProblem(request.data);
+    if (termsProblem) throw new HttpsError('failed-precondition', termsProblem);
     const problem = quoteAcceptProblem(quote, now.getTime());
     if (problem) throw new HttpsError('failed-precondition', problem);
 
@@ -1695,6 +1704,7 @@ exports.acceptQuote = onCall(async (request) => {
     tx.set(db.collection('jobBilling').doc(jobRef.id), { ...billing, consumablePrices });
     tx.update(quoteRef, {
       status: 'Accepted', acceptedAt: now, acceptedBy: client.email, acceptedByName: client.user.displayName || '', jobId: jobRef.id, updatedBy: client.email, updatedAt: now,
+      termsAcceptance: quoteTermsReceipt(quote, { client, quoteId, now }),
     });
   });
 

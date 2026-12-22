@@ -1,3 +1,4 @@
+import serviceTerms from '../lib/serviceTerms.json';
 import { useEffect, useState } from 'react';
 import { addDoc, collection, onSnapshot, query, where } from 'firebase/firestore';
 import { CalendarClock } from 'lucide-react';
@@ -107,6 +108,7 @@ export default function RescheduleRequestForm({ job, profile }) {
               className="rounded-2xl border border-slate-700 bg-slate-900 px-4 py-3 text-slate-100"
             />
           </label>
+          <p className="text-xs text-slate-400">For confirmed visits governed by these terms, unless agreed otherwise: 24+ hours' notice is free; 12 to less than 24 hours is 50% of the applicable service minimum; less than 12 hours is the full minimum. Existing agreed terms remain in effect. See <a className="text-teal-300 underline" href={serviceTerms.path} target="_blank" rel="noopener noreferrer">service terms</a>.</p>
           {error && <div className="text-sm text-red-300">{error}</div>}
           {sent && <div className="text-sm text-emerald-300">Request sent. The office will confirm the new time.</div>}
           <button

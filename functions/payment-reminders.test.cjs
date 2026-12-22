@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
 const { reminderStageFor } = require('./reminders');
+const { invoiceDueMillis, hasIssueTerms } = require('./invoiceTerms');
 const { notificationRecipients, invoiceIdentityMatches, effectiveDeliveryContext } = require('./companyContacts');
 const source = readFileSync(require.resolve('./index.js'), 'utf8');
 const block = source.slice(source.indexOf('const DAY_MS ='), source.indexOf('// Emails a link to the job'));
@@ -47,7 +48,7 @@ function fixture(days, options = {}) {
   const secret = { value: () => 'fake' };
   const api = {};
   vm.runInNewContext(block, {
-    exports: api, reminderStageFor, getFirestore: () => db, onSchedule: (_, fn) => fn,
+    exports: api, reminderStageFor, invoiceDueMillis, hasIssueTerms, getFirestore: () => db, onSchedule: (_, fn) => fn,
     notificationRecipients, invoiceIdentityMatches, effectiveDeliveryContext,
     isLive: () => true,
     configuredOperationalTemplates: async () => ({ billing: 'billing-template' }),
@@ -177,4 +178,15 @@ test('legacy delivery override fails closed if the record is reassociated', asyn
   await f.run();
   assert.equal(f.clients().length, 0);
   assert.ok(f.sent[0].status_message.includes('billing contact needs review'));
+});
+
+test('explicit issued date overrides earlier work signoff without duplicate or early reminders', async () => {
+  const f = fixture(27, { job: { invoiceIssuedAt: new Date(now - day), invoiceDueAt: new Date(now + 29 * day) } });
+  await f.run();
+  assert.equal(f.sent.length, 0);
+  const due = fixture(27, { job: { invoiceIssuedAt: new Date(now - 31 * day), invoiceDueAt: new Date(now - day) } });
+  await due.run();
+  assert.equal(due.clients().length, 1);
+  assert.equal(due.sent.filter(item => item.job_status === 'Receivables digest').length, 1);
+  assert.match(due.clients()[0].status_message, /1 day past due/);
 });

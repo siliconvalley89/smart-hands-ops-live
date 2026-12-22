@@ -137,7 +137,7 @@ export default function ManagementOverview({ onNavigate }) {
               <Metric label="Outstanding" value={money(finance.outstandingCents)} detail={finance.openCount + ' open invoice(s)'} />
               <Metric label="Overdue" value={money(finance.overdueCents)} detail={finance.overdueCount + ' overdue invoice(s)'} alert={finance.overdueCount > 0} />
             </div>
-            <p className="text-xs text-slate-400">Operational billing totals, not recognized revenue. Net 30 from signoff; full overdue days. Excludes unsent invoices and marked QA records. Money includes completed jobs and may use a different date scope.</p>
+            <p className="text-xs text-slate-400">Operational billing totals, not recognized revenue. Net 30 from invoice date; previously issued invoices retain their original due dates. Full overdue days. Excludes unsent invoices and marked QA records. Money includes completed jobs and may use a different date scope.</p>
             {finance.unknownDueCount > 0 && <p className="text-sm text-amber-300">{finance.unknownDueCount} unpaid invoice(s) have no valid due date; review Money.</p>}
           </> : <Unavailable section={finance} />}
         </Section>

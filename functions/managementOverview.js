@@ -2,6 +2,7 @@
 // calls outbound providers. Every panel fails independently and never reports
 // a partial result as an exact total.
 const { DAY, millis } = require('./leadPipeline');
+const { invoiceDueMillis, invoiceIssueMillis } = require('./invoiceTerms');
 const MAX_ROWS = 500;
 const MAX_INVOICES = 200;
 const MAX_DETAILS = 100;
@@ -134,9 +135,10 @@ function summarizeFinance(rows, now) {
     summary.outstandingCents += balance;
     if (balance > 0) {
       summary.openCount++;
-      const signoff = time(job.adminSignedOffAt);
-      if (signoff === null || signoff > now) summary.unknownDueCount++;
-      else if (Math.floor((now - signoff - 30 * DAY) / DAY) > 0) {
+      const due = invoiceDueMillis(job);
+      const issue = invoiceIssueMillis(job);
+      if (due === null || issue === null || issue > now) summary.unknownDueCount++;
+      else if (Math.floor((now - due) / DAY) > 0) {
         summary.overdueCount++;
         summary.overdueCents += balance;
       }

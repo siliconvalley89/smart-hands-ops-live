@@ -50,6 +50,8 @@ function session(name) {
   return { auth, store, call: (fn, data) => httpsCallable(functions, fn)(data).then((res) => res.data) };
 }
 
+const serviceTerms = server('./serviceTerms.json');
+const quoteAcceptance = { quoteId: 'demo-quote-02', termsAccepted: true, termsVersion: serviceTerms.version };
 const COMPANY = 'demo-company-example';
 const COMPANY_NAME = 'Example Compute Co. (Demo)';
 const PASSWORD = `pw-${Math.random().toString(36).slice(2)}`;
@@ -114,9 +116,9 @@ for (const candidate of unpaid) if ((await candidate.ref.collection('payments').
 check('Lee cannot sign off', await denied(signOff(lee, 'demo-job-07')));
 check('Lee cannot see billing', await denied(getDocFromServer(doc(lee.store, 'jobBilling', owing))));
 check('Lee cannot pay, open the invoice or accept a quote', await denied(lee.call('createPaymentCheckout', { jobId: owing }))
-  && await denied(lee.call('getInvoicePdf', { jobId: owing })) && await denied(lee.call('acceptQuote', { quoteId: 'demo-quote-02' })));
+  && await denied(lee.call('getInvoicePdf', { jobId: owing })) && await denied(lee.call('acceptQuote', quoteAcceptance)));
 check('another company cannot pay, open the invoice or accept the quote', await denied(other.call('createPaymentCheckout', { jobId: owing }))
-  && await denied(other.call('getInvoicePdf', { jobId: owing })) && await denied(other.call('acceptQuote', { quoteId: 'demo-quote-02' })));
+  && await denied(other.call('getInvoicePdf', { jobId: owing })) && await denied(other.call('acceptQuote', quoteAcceptance)));
 
 // 4. What Pat does is recorded under Pat, though a colleague is the job contact
 await signOff(pat, 'demo-job-07');
@@ -125,8 +127,15 @@ check('the job names who signed off, and when', signed.clientSignedOffBy === 'pa
 const signEntries = await until(() => audit('demo-job-07', 'updated'), (entries) => entries.length > 0);
 check('the audit log names Pat for the sign-off, once', signEntries.length === 1 && signEntries[0].actorName === 'Pat Manager' && signEntries[0].changes.clientSignedOff?.to === true, JSON.stringify(signEntries.map((e) => [e.actorEmail, Object.keys(e.changes)])));
 
-const { jobId: quoteJobId } = await pat.call('acceptQuote', { quoteId: 'demo-quote-02' });
+const termsRejected = (promise) => promise.then(() => false, err => /failed-precondition/.test(err.code));
+check('manager cannot accept without acknowledgment', await termsRejected(pat.call('acceptQuote', { quoteId: 'demo-quote-02' })));
+check('manager cannot accept an obsolete terms version', await termsRejected(pat.call('acceptQuote', { ...quoteAcceptance, termsVersion: 'obsolete' })));
+const { jobId: quoteJobId } = await pat.call('acceptQuote', quoteAcceptance);
 const quote = (await db.doc('quotes/demo-quote-02').get()).data();
+check('server recorded acknowledged terms with verified manager, company, quote and total',
+  quote.termsAcceptance?.version === serviceTerms.version && quote.termsAcceptance.acceptedBy === 'pat@example-compute.example'
+  && quote.termsAcceptance.companyId === COMPANY && quote.termsAcceptance.quoteId === 'demo-quote-02'
+  && Number.isInteger(quote.termsAcceptance.totalCents) && Boolean(quote.termsAcceptance.acceptedAt));
 check('the quote names who accepted it', quote.acceptedBy === 'pat@example-compute.example' && quote.acceptedByName === 'Pat Manager');
 check('the audit log names Pat for the quote', (await audit(quoteJobId, 'quoteAccepted'))[0]?.actorName === 'Pat Manager');
 check('Lee sees the job the quote created', (await open(lee)).includes(quoteJobId));

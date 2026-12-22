@@ -40,7 +40,7 @@ async function renderDemoInvoices(jobs, invoiceBilling) {
       billing: invoiceBilling,
       logoDataUrl,
       businessName: branding.BUSINESS_NAME,
-      ...layout.invoiceDateTexts(job.data.adminSignedOffAt),
+      ...layout.invoiceDateTexts(job.data.invoiceIssuedAt || job.data.adminSignedOffAt),
       paymentHeading: demo.DEMO_PAYMENT_HEADING,
     });
     demo.addDemoWatermark(pdf);

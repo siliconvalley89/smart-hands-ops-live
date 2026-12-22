@@ -6,6 +6,7 @@ import logoPath from '../assets/sv-smart-dispatch-logo.jpg';
 import { loadImageDataUrl } from './media';
 import { BUSINESS_NAME } from './branding';
 import { NET_TERMS_DAYS, drawInvoice, invoiceDateTexts } from './invoiceLayout';
+import { invoiceIssueMillis } from './invoiceTerms';
 import { DEMO_PAYMENT_HEADING, addDemoWatermark } from './invoiceDemo';
 
 // Compared directly so production builds fold this to false and drop the demo branches.
@@ -25,13 +26,13 @@ export const buildInvoicePdf = async (job) => {
   const { jsPDF } = await import('jspdf');
   const pdf = new jsPDF({ unit: 'pt', format: 'letter' });
   const [logoDataUrl, billing] = await Promise.all([loadImageDataUrl(logoPath), loadInvoiceBilling()]);
-  const signedOffDate = job.adminSignedOffAt ? (job.adminSignedOffAt.toDate ? job.adminSignedOffAt.toDate() : new Date(job.adminSignedOffAt)) : null;
+  const issuedMs = invoiceIssueMillis(job);
   drawInvoice(pdf, {
     job,
     billing,
     logoDataUrl,
     businessName: BUSINESS_NAME,
-    ...invoiceDateTexts(signedOffDate),
+    ...invoiceDateTexts(issuedMs === null ? null : new Date(issuedMs)),
     paymentHeading: DEMO_BUILD ? DEMO_PAYMENT_HEADING : 'PAYMENT DETAILS',
   });
   if (DEMO_BUILD) addDemoWatermark(pdf);

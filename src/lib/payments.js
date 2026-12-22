@@ -1,8 +1,7 @@
 import { addDoc, collection, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
-import { NET_TERMS_DAYS } from './invoice';
+import { invoiceDueMillis } from './invoiceTerms';
 import { calcInvoiceTotal } from './invoiceTotals';
-import { toMillis } from './jobTime';
 
 export const PAYMENT_METHODS = [
   { value: 'check', label: 'Check' },
@@ -15,10 +14,7 @@ export const PAYMENT_METHODS = [
 const DAY_MS = 24 * 60 * 60 * 1000;
 const toCents = (amount) => Math.round(Number(amount || 0) * 100);
 
-export const getInvoiceDueMillis = (job) => {
-  const signedOff = toMillis(job.adminSignedOffAt);
-  return signedOff ? signedOff + NET_TERMS_DAYS * DAY_MS : null;
-};
+export const getInvoiceDueMillis = invoiceDueMillis;
 
 export const getReceivableStatus = (job, payments = [], nowMs = Date.now()) => {
   const totalCents = toCents(calcInvoiceTotal(job.consumables || [], job.serviceFee));

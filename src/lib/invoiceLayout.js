@@ -19,9 +19,9 @@ const formatDay = ({ year, month, day }, addDays = 0) => new Intl.DateTimeFormat
 }).format(Date.UTC(year, month - 1, day + addDays));
 
 // Invoice date and due date (Net 30) as Pacific calendar days, e.g. "11/26/2026".
-export function invoiceDateTexts(signedOffDate) {
-  if (!signedOffDate) return { invoiceDateText: 'Pending admin sign-off', dueDateText: 'Pending admin sign-off' };
-  const day = pacificDay(signedOffDate);
+export function invoiceDateTexts(issuedDate) {
+  if (!issuedDate) return { invoiceDateText: 'Pending admin sign-off', dueDateText: 'Pending admin sign-off' };
+  const day = pacificDay(issuedDate);
   return { invoiceDateText: formatDay(day), dueDateText: formatDay(day, NET_TERMS_DAYS) };
 }
 

@@ -34,7 +34,7 @@ function DraftCard({ draft, onReview, busy }) {
       <p className="text-sm"><strong>To:</strong> {draft.recipient}</p>
       <p className="text-sm"><strong>Subject:</strong> {draft.subject}</p>
       <p className="text-sm whitespace-pre-wrap bg-slate-900 rounded-xl p-3">{draft.body}</p>
-      {!draft.approved ? <label className="flex gap-2 text-sm items-start"><input type="checkbox" checked={verified} onChange={e => setVerified(e.target.checked)} disabled={busy} />I verified this contact and checked the existing thread for replies, opt-outs and prior follow-ups. I approve this draft.</label> : <p className="text-sm text-teal-300">Approved for manual sending. Recheck the email thread before sending.</p>}
+      {!draft.approved ? <label className="flex gap-2 text-sm items-start"><input type="checkbox" checked={verified} onChange={e => setVerified(e.target.checked)} disabled={busy} />I verified this contact and checked the existing thread for replies, opt-outs and prior follow-ups. I will honor opt-outs and review any promotional email for the business address and opt-out instructions. I approve this draft.</label> : <p className="text-sm text-teal-300">Approved for manual sending. Recheck the email thread before sending.</p>}
     </>}
     <div className="flex flex-wrap gap-2">
       {draft.recipient && !draft.approved && <button type="button" className={primary} disabled={!verified || busy} onClick={() => onReview(draft, 'approve')}>Approve draft</button>}
