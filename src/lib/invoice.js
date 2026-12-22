@@ -1,7 +1,7 @@
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { ref, uploadBytes } from 'firebase/storage';
 import { httpsCallable } from 'firebase/functions';
-import { db, storage, auth, functions } from '../firebase';
+import { db, storage, functions } from '../firebase';
 import logoPath from '../assets/sv-smart-dispatch-logo.jpg';
 import { loadImageDataUrl } from './media';
 import { BUSINESS_NAME } from './branding';
@@ -46,7 +46,7 @@ export const uploadInvoicePdf = async (job, signedOffAt) => {
 };
 
 export const downloadInvoice = async (job, role, onError) => {
-  if (role === 'admin') return generateInvoicePdf(job, onError);
+  if (role === 'admin' && !job.invoicePdfPath) return generateInvoicePdf(job, onError);
   try {
     const { data } = await httpsCallable(functions, 'getInvoicePdf')({ jobId: job.id });
     const bytes = Uint8Array.from(atob(data.base64), (char) => char.charCodeAt(0));
@@ -70,17 +70,5 @@ export const generateInvoicePdf = async (job, onError) => {
     console.error('Invoice generation failed', error);
     onError('Unable to generate invoice PDF.');
     return;
-  }
-  // The PDF is already downloaded; marking it sent is best-effort (clients lack permission to write this)
-  if (job.invoiceSent) return;
-  try {
-    await updateDoc(doc(db, 'jobs', job.id), {
-      invoiceSent: true,
-      invoiceSentAt: new Date(),
-      updatedAt: new Date(),
-      updatedBy: auth.currentUser?.email,
-    });
-  } catch (error) {
-    console.warn('Could not mark invoice as sent', error);
   }
 };

@@ -19,13 +19,17 @@ const ON_CALL = [
   'deleteJobAttachment', // admin role, verifies the attachment object path
   'deleteStaffAccount',
   'demoSignIn', // demo project only: shared access code + per-IP lockout
+  'excludeTestRecord', // verified admin only; explicit classification and transactional counters
   'getInvoicePdf',
   'lookupAssetHistory',
+  'prepareInvoiceBilling', // verified admin only; freezes private bill-to snapshot
   'resendAccountVerification', // signed-in account only; bounded custom resend
   'resendInvoiceEmail',
   'resetDemoData', // demo project only: admin role
   'resolveWebsiteIntake', // verified admin only: explicitly reviewed contact association
   'setClientCompany', // admin role
+  'setCompanyContacts', // verified admin only; explicitly confirmed contacts
+  'setJobBillingContact', // verified admin only; audited pre-invoice override
   'updateActiveJobClient', // admin role, validated client/company pair
 ];
 

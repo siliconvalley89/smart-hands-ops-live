@@ -1,3 +1,4 @@
+import JobBillingContact from './JobBillingContact';
 import { doc, updateDoc } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import { db, auth } from '../firebase';
@@ -465,6 +466,7 @@ export default function ActiveJobs({
                         </div>
                       </div>
                     )}
+                    {profile.role === 'admin' && <JobBillingContact job={job} />}
                     {canViewInvoice && (
                       <div className="mt-4 rounded-2xl bg-slate-900 p-4 border border-slate-700">
                         <div className="flex items-center justify-between text-slate-400 text-sm mb-2">

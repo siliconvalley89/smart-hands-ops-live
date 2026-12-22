@@ -938,7 +938,8 @@ function App() {
       const signedOffAt = new Date();
       const updates = { adminSignedOff: true, adminSignedOffAt: signedOffAt, updatedAt: signedOffAt, updatedBy: firebaseUser?.email };
       if (!job.invoicePdfPath) {
-        updates.invoicePdfPath = await uploadInvoicePdf(job, signedOffAt);
+        const { data: billingSnapshot } = await httpsCallable(functions, 'prepareInvoiceBilling')({ jobId: job.id });
+        updates.invoicePdfPath = await uploadInvoicePdf({ ...job, billingSnapshot }, signedOffAt);
         updates.invoiceSent = true;
         updates.invoiceSentAt = signedOffAt;
       }
@@ -950,21 +951,15 @@ function App() {
       await updateDoc(doc(db, 'jobs', job.id), updates);
     } catch (error) {
       console.error('Admin sign-off failed', error);
-      setAppError('Unable to sign off work.');
+      setAppError(error.message || 'Unable to sign off work.');
     }
   };
 
   const resendInvoiceEmail = async (job) => {
+    // Resend the saved invoice; do not rebuild or overwrite a historical PDF.
     try {
-      await uploadInvoicePdf(job, job.adminSignedOffAt.toDate());
-    } catch (error) {
-      console.error('Invoice PDF regeneration failed', error);
-      setAppError('Unable to regenerate invoice PDF.');
-      return false;
-    }
-    try {
-      await httpsCallable(functions, 'resendInvoiceEmail')({ jobId: job.id });
-      return true;
+      const { data } = await httpsCallable(functions, 'resendInvoiceEmail')({ jobId: job.id });
+      return data.sentTo;
     } catch (error) {
       console.error('Resend invoice email failed', error);
       setAppError(error.message || 'Unable to resend invoice email.');

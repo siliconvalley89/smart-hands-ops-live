@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
 const { reminderStageFor } = require('./reminders');
+const { notificationRecipients, invoiceIdentityMatches, effectiveBillingContext } = require('./companyContacts');
 const source = readFileSync(require.resolve('./index.js'), 'utf8');
 const block = source.slice(source.indexOf('const DAY_MS ='), source.indexOf('// Emails a link to the job'));
 const now = Date.parse('2026-12-16T09:15:00-08:00');
@@ -47,6 +48,10 @@ function fixture(days, options = {}) {
   const api = {};
   vm.runInNewContext(block, {
     exports: api, reminderStageFor, getFirestore: () => db, onSchedule: (_, fn) => fn,
+    notificationRecipients, invoiceIdentityMatches, effectiveBillingContext,
+    isLive: () => true,
+    configuredOperationalTemplates: async () => ({ billing: 'billing-template' }),
+    readContactContext: async (_db, record) => ({ email: record.clientEmail?.trim(), companyId: record.companyId || '', profile: options.profile }),
     Date: class extends Date { static now() { return now; } },
     Timestamp: { fromMillis: n => n }, console: { error() {} },
     emailjsServiceId: secret, emailjsTemplateId: secret, emailjsPublicKey: secret, emailjsPrivateKey: secret,
@@ -125,3 +130,33 @@ for (const options of [{}, { sendError: true }, { writeError: true }]) {
     } else assert.equal(f.billing.paymentReminderPending, null);
   });
 }
+
+const splitProfile = {
+  operationalEmails: ['ops@example.invalid', 'engineer@example.invalid'],
+  commercialEmail: 'director@example.invalid',
+  billingEmail: 'ap@example.invalid', billingContactName: 'Accounts',
+};
+test('company reminder reaches verified billing mailbox, never operational recipient', async () => {
+  const f = fixture(24, { job: { companyId: 'fictional', clientEmail: 'engineer@example.invalid' }, profile: splitProfile });
+  await f.run();
+  assert.equal(f.clients()[0].to_email, 'ap@example.invalid');
+  assert.equal(f.clients()[0].to_name, 'Accounts');
+});
+test('unconfigured company remains in admin digest with billing hold', async () => {
+  const f = fixture(24, { job: { companyId: 'fictional' } });
+  await f.run();
+  assert.equal(f.clients().length, 0);
+  assert.ok(f.sent[0].status_message.includes('billing contact needs review'));
+  assert.equal(f.billing.paymentReminderPending, undefined);
+});
+test('explicitly marked test invoice never sends a reminder or affects digest', async () => {
+  const f = fixture(24, { job: { isTestData: true } });
+  await f.run();
+  assert.equal(f.sent.length, 0);
+});
+test('company mismatch on prior invoice snapshot blocks reminder', async () => {
+  const f = fixture(24, { job: { companyId: 'other' }, billing: { billingSnapshot: { companyId: 'original' } }, profile: splitProfile });
+  await f.run();
+  assert.equal(f.clients().length, 0);
+  assert.ok(f.sent[0].status_message.includes('billing contact needs review'));
+});

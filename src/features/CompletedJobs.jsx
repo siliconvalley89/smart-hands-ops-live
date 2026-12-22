@@ -1,3 +1,4 @@
+import JobBillingContact from './JobBillingContact';
 import { useState } from 'react';
 import { Mail, Shield, Trash2 } from 'lucide-react';
 import TechNameWithPhoto from './TechNameWithPhoto';
@@ -34,15 +35,15 @@ export default function CompletedJobs({
   handleDelete,
 }) {
   const [resendingJobId, setResendingJobId] = useState(null);
-  const [resentJobId, setResentJobId] = useState(null);
+  const [resentInvoice, setResentInvoice] = useState(null);
 
   const handleResend = async (job) => {
-    if (!(await askConfirm(`Resend the invoice to ${job.clientEmail || 'the client'}? The PDF will be regenerated from current billing data.`, 'Resend'))) return;
+    if (!(await askConfirm('Resend the saved invoice to the verified billing contact? The original PDF will not be changed.', 'Resend'))) return;
     setResendingJobId(job.id);
-    setResentJobId(null);
+    setResentInvoice(null);
     const sent = await resendInvoiceEmail(job);
     setResendingJobId(null);
-    if (sent) setResentJobId(job.id);
+    if (sent) setResentInvoice({ jobId: job.id, email: sent });
   };
 
   return (
@@ -97,6 +98,7 @@ export default function CompletedJobs({
                     </div>
                   </div>
                   <CompletedJobPhotos job={job} profile={profile} canDownloadPhotos={canDownloadPhotos} downloadPhotos={downloadPhotos} />
+                  {profile.role === 'admin' && <JobBillingContact job={job} />}
                   {canViewInvoice && (
                     <div className="mt-6 rounded-2xl bg-slate-900 p-4 border border-slate-700">
                       <div className="flex items-center justify-between text-slate-400 text-sm mb-2">
@@ -177,7 +179,7 @@ export default function CompletedJobs({
                           >
                             <Mail size={16} /> {resendingJobId === job.id ? 'Sending...' : 'Resend invoice email'}
                           </button>
-                          {resentJobId === job.id && <div className="text-xs text-emerald-300">Invoice emailed to {job.clientEmail}</div>}
+                          {resentInvoice?.jobId === job.id && <div className="text-xs text-emerald-300">Invoice emailed to {resentInvoice.email}</div>}
                         </div>
                       )}
                       {profile.role === 'admin' && (

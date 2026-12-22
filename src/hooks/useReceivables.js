@@ -44,7 +44,7 @@ export default function useReceivables({ includeOlder, setAppError }) {
   const jobs = useMemo(() => {
     const byId = new Map();
     [...sentJobs, ...completedJobs].forEach((job) => byId.set(job.id, job));
-    return [...byId.values()];
+    return [...byId.values()].filter(job => job.isTestData !== true);
   }, [sentJobs, completedJobs]);
   const jobIdsKey = jobs.map((job) => job.id).sort().join('|');
 

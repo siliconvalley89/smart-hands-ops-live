@@ -3,6 +3,7 @@ import { isFieldRole } from '../lib/roles';
 import { companyCounts } from '../lib/clientAccess';
 import ClientCompanyFields from './ClientCompanyFields';
 import UserCompanyEditor from './UserCompanyEditor';
+import CompanyContacts from './CompanyContacts';
 
 export default function Accounts({
   isAdmin,
@@ -39,6 +40,8 @@ export default function Accounts({
           {showAddUserPanel ? 'Collapse' : 'Expand'}
         </button>
       </div>
+
+      {isAdmin && <CompanyContacts users={users} />}
 
       {showAddUserPanel && (
         <>

@@ -7,14 +7,14 @@ function checkoutProblem({ job, balanceCents }) {
   return null;
 }
 
-// payer is the signed-in person paying: Stripe emails them the receipt, and the recorded payment names them
-function checkoutSessionParams({ jobId, job, amountCents, payer, appUrl = APP_URL }) {
+// payer identifies the signed-in person for reconciliation. The configured billing mailbox is separate.
+function checkoutSessionParams({ jobId, job, amountCents, payer, billingEmail = payer.email, appUrl = APP_URL }) {
   const description = job.task ? String(job.task).slice(0, 200) : undefined;
   const metadata = { jobId, paidBy: payer.email, paidByUid: payer.uid };
   return {
     mode: 'payment',
     // payment_method_types is omitted so the methods enabled in the Stripe Dashboard (card, US bank) are offered
-    customer_email: payer.email,
+    customer_email: billingEmail,
     client_reference_id: jobId,
     line_items: [{
       quantity: 1,
