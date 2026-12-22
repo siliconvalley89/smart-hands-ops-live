@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const { validateWebsiteIntake, canonicalIntake, consentRecord, SMS_CONSENT_VERSION, SMS_CONSENT_DISCLOSURE } = require('../../functions/websiteIntake.js');
+const { validateWebsiteIntake, canonicalIntake, consentRecord, requestedWindow, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery, SMS_CONSENT_VERSION, SMS_CONSENT_DISCLOSURE } = require('../../functions/websiteIntake.js');
 
 const valid = (overrides = {}) => ({
   fullName: 'Jane Doe',
@@ -82,5 +82,31 @@ describe('versioned website intake', () => {
     expect(validateWebsiteIntake(payload)).toBe('');
     expect(consentRecord(canonicalIntake(payload), 'timestamp')).toMatchObject({ source: 'website', recordedBy: 'jane@example.com', consentedAt: 'timestamp', smsConsent: true });
     expect(consentRecord(canonicalIntake(v2()), 'timestamp')).toBeNull();
+  });
+});
+
+describe('Phase 2 scheduling and delivery', () => {
+  it('preserves overnight preferences and rejects invalid windows', () => {
+    const p = valid({ preferredStartTime: '22:00', preferredEndTime: '04:00', preferredTimeZone: 'America/Los_Angeles' });
+    expect(validateWebsiteIntake(p)).toBe('');
+    expect(requestedWindow(canonicalIntake(p))).toContain('04:00 (next day)');
+    expect(validateWebsiteIntake({ ...p, preferredTimeZone: 'invalid' })).toBe('Invalid time zone');
+    expect(validateWebsiteIntake({ ...p, preferredStartTime: '25:00' })).not.toBe('');
+  });
+  it('omits empty time fields to preserve old request fingerprints', () => {
+    expect(canonicalIntake(valid({ preferredStartTime: '', preferredEndTime: '', preferredTimeZone: '' }))).toEqual(canonicalIntake(valid()));
+  });
+  it('claims per recipient, retries rate limits and never automatically repeats a sent email', () => {
+    const start = initialDelivery(100);
+    expect(deliveryDueAt(start)).toBe(100);
+    const claim = claimDelivery(start.customer, 100, 'lease');
+    expect(claimDelivery(claim, 101, 'other')).toBeNull();
+    expect(completeDelivery(claim, 'other', 'sent', 101)).toBeNull();
+    const sent = completeDelivery(claim, 'lease', 'sent', 101);
+    expect(claimDelivery(sent, 9999999, 'other')).toBeNull();
+    const retry = completeDelivery(claim, 'lease', 'rateLimit', 101);
+    expect(retry.state).toBe('retry');
+    expect(claimDelivery(retry, retry.dueAt, 'retry').attempts).toBe(2);
+    expect(claimDelivery(claim, claim.dueAt, 'other').state).toBe('unknown');
   });
 });

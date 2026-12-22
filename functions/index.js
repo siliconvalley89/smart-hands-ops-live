@@ -13,7 +13,7 @@ const { reminderStageFor } = require('./reminders');
 const { quoteTotalCents, quoteAcceptProblem, buildQuoteJob } = require('./quote');
 const Stripe = require('stripe');
 const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession, demoPaymentRecord } = require('./stripe');
-const { validateWebsiteIntake, canonicalIntake, consentRecord } = require('./websiteIntake');
+const { validateWebsiteIntake, canonicalIntake, consentRecord, requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery } = require('./websiteIntake');
 const { normalizeEmail } = require('./emails');
 const { parseCompany, canApprove, ownsRecord, findOrCreateCompany, companyFields, syncRecordCompany, syncClientRecords } = require('./companies');
 const { REVERT_FIELDS, getTargetWindowMs, hasTechConflict, needsConflictCheck, toMillisValue } = require('./schedule');
@@ -55,14 +55,6 @@ const websiteIntakeAllowed = (db, req) => {
     tx.set(globalRef, global);
     return true;
   });
-};
-
-// Date-only inputs (YYYY-MM-DD) are Pacific calendar days; parsing them directly lands on the previous evening in Pacific time.
-const pacificDayAt8am = (dateStr) => {
-  const [year, month, day] = dateStr.split('-').map(Number);
-  const utcGuess = Date.UTC(year, month - 1, day, 8);
-  const pacificHour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', hourCycle: 'h23' }).format(new Date(utcGuess)));
-  return new Date(utcGuess + (8 - pacificHour) * 60 * 60 * 1000);
 };
 
 const turnstileVerified = async (token, req, expectedAction) => {
@@ -1798,23 +1790,14 @@ exports.createJobFromWebsite = onRequest({ invoker: 'public', cors: ['https://ww
     }
 
     const data = canonicalIntake(body);
-    const jobData = {
-      client: data.fullName, clientCompany: data.companyName,
-      clientEmail: data.email, clientPhone: data.phone,
-      location: data.location, rawLocation: data.location, lat: null, lng: null,
-      task: data.serviceType, details: data.scopeOfWork, serialNumber: '',
-      urgency: data.urgencyLevel,
-      scheduledFor: data.preferredStartDate ? pacificDayAt8am(data.preferredStartDate) : null,
-      status: 'Pending', assignedTechName: '', assignedTechEmail: '',
-      assignedTechDistanceMiles: null, assignedTechDistanceKm: null,
-      billingMigrated: true, invoiceSent: false, clientSignedOff: false,
-      source: 'website', createdAt: FieldValue.serverTimestamp(),
-      ...(version2 ? { websiteIntakeVersion: 2 } : {}),
-    };
-    const jobRef = db.collection('jobs').doc();
+    // Never create a customer-visible job directly from unauthenticated input.
+    const intakeRef = db.collection('websiteIntakes').doc();
     const receiptRef = version2 ? db.collection('websiteIntakeReceipts').doc(body.submissionId.toLowerCase()) : null;
     const fingerprint = crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex');
     const consent = consentRecord(data, FieldValue.serverTimestamp());
+    const now = Date.now();
+    const delivery = initialDelivery(now);
+    const stats = db.collection('websiteIntakeStats').doc('summary');
     const result = await db.runTransaction(async (tx) => {
       if (receiptRef) {
         const receipt = await tx.get(receiptRef);
@@ -1823,10 +1806,13 @@ exports.createJobFromWebsite = onRequest({ invoker: 'public', cors: ['https://ww
           return { jobId: receipt.get('jobId') };
         }
       }
-      tx.create(jobRef, jobData);
-      if (consent) tx.create(db.collection('smsConsents').doc(jobRef.id), consent);
-      if (receiptRef) tx.create(receiptRef, { jobId: jobRef.id, fingerprint, createdAt: FieldValue.serverTimestamp() });
-      return { jobId: jobRef.id };
+      tx.create(intakeRef, { ...data, status: 'Pending review', createdAt: FieldValue.serverTimestamp(),
+        delivery, deliveryDueAt: deliveryDueAt(delivery) });
+      if (consent) tx.create(db.collection('smsConsents').doc(intakeRef.id), consent);
+      if (receiptRef) tx.create(receiptRef, { jobId: intakeRef.id, fingerprint, createdAt: FieldValue.serverTimestamp() });
+      tx.set(stats, { received: FieldValue.increment(1) }, { merge: true });
+      // Keep the v2 response contract for cached and deployed website builds.
+      return { jobId: intakeRef.id };
     });
     if (result.conflict) return res.status(409).json({ error: 'Request reference already used for different details' });
     return res.status(200).json({ success: true, jobId: result.jobId, intakeVersion: version2 ? 2 : 1 });
@@ -1857,8 +1843,8 @@ exports.emailWebsiteIntake = onDocumentCreated({
   const send = (email, name, status, message) => sendEmailJs(
     emailjsServiceId.value().trim(), emailjsTemplateId.value().trim(),
     emailjsPublicKey.value().trim(), emailjsPrivateKey.value().trim(),
-    { to_email: email, to_name: name, job_status: status, job_task: '',
-      job_location: '', tech_name: '', status_message: message, job_id: jobId }
+    { to_email: email, to_name: name, job_status: status, job_task: 'Website service request',
+      job_location: 'Pending review', tech_name: 'Not assigned', status_message: message, job_id: jobId }
   );
   const outcomes = await Promise.allSettled([
     send(job.clientEmail, 'Customer', 'Request received', 'We received your request. Availability, pricing and dispatch are subject to review and confirmation.'),
@@ -1866,6 +1852,141 @@ exports.emailWebsiteIntake = onDocumentCreated({
   ]);
   await marker.update({ customerEmail: outcomes[0].status, ownerEmail: outcomes[1].status, completedAt: FieldValue.serverTimestamp() });
   if (outcomes.some((outcome) => outcome.status === 'rejected')) console.error('Website intake email delivery failed', jobId);
+});
+
+// Staff-only disposition. Association is explicit, transactional, and admin-only.
+exports.resolveWebsiteIntake = onCall(async (request) => {
+  if (request.auth?.token?.role !== 'admin' || request.auth.token.email_verified !== true) {
+    throw new HttpsError('permission-denied', 'Verified administrators only.');
+  }
+  const { intakeId, action, verifiedClientEmail, confirmed } = request.data || {};
+  if (typeof intakeId !== 'string' || !/^[A-Za-z0-9]{20}$/.test(intakeId) || !['approve', 'decline'].includes(action)) {
+    throw new HttpsError('invalid-argument', 'Invalid intake decision.');
+  }
+  const email = normalizeEmail(verifiedClientEmail);
+  if (action === 'approve' && (confirmed !== true || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)) {
+    throw new HttpsError('invalid-argument', 'Verify and confirm the intended client email first.');
+  }
+  const db = getFirestore();
+  const intakeRef = db.collection('websiteIntakes').doc(intakeId);
+  const jobRef = db.collection('jobs').doc(intakeId);
+  const stats = db.collection('websiteIntakeStats').doc('summary');
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(intakeRef);
+    if (!snap.exists) throw new HttpsError('not-found', 'Request not found.');
+    const data = snap.data();
+    if (data.status !== 'Pending review') {
+      if (data.status === 'Approved' && action === 'approve') return { jobId: data.jobId, status: data.status };
+      if (data.status === 'Declined' && action === 'decline') return { status: data.status };
+      throw new HttpsError('failed-precondition', 'Request already resolved.');
+    }
+    const audit = { resolvedBy: request.auth.token.email, resolvedAt: FieldValue.serverTimestamp() };
+    if (action === 'decline') {
+      tx.update(intakeRef, { ...audit, status: 'Declined' });
+      tx.set(stats, { declined: FieldValue.increment(1) }, { merge: true });
+      return { status: 'Declined' };
+    }
+    const matches = await tx.get(db.collection('users').where('email', '==', email).limit(2));
+    if (matches.size > 1 || (matches.size === 1 && matches.docs[0].get('role') !== 'client')) {
+      throw new HttpsError('failed-precondition', 'Choose a verified client contact, not a staff account.');
+    }
+    const account = matches.docs[0]?.data();
+    let company = {};
+    if (account?.companyId) {
+      const companySnap = await tx.get(db.collection('companies').doc(account.companyId));
+      if (!companySnap.exists) throw new HttpsError('failed-precondition', 'Client company not found.');
+      company = { companyId: account.companyId, companyName: companySnap.get('name') };
+    }
+    const window = requestedWindow(data);
+    // The requested window is a preference only, never an automatically booked appointment.
+    tx.create(jobRef, {
+      client: data.fullName, clientCompany: data.companyName, clientEmail: email,
+      clientPhone: data.phone, location: data.location, rawLocation: data.location,
+      lat: null, lng: null, task: data.serviceType,
+      details: [data.scopeOfWork, window && 'Requested service window: ' + window].filter(Boolean).join('\n'),
+      urgency: data.urgencyLevel, serialNumber: '', scheduledFor: null,
+      status: 'Pending', assignedTechName: '', assignedTechEmail: '',
+      assignedTechDistanceMiles: null, assignedTechDistanceKm: null, billingMigrated: true,
+      invoiceSent: false, clientSignedOff: false, source: 'website', websiteIntakeVersion: 3,
+      createdAt: FieldValue.serverTimestamp(), updatedBy: request.auth.token.email, ...company,
+    });
+    tx.update(intakeRef, { ...audit, status: 'Approved', jobId: jobRef.id, verifiedClientEmail: email });
+    tx.set(stats, { approved: FieldValue.increment(1) }, { merge: true });
+    return { jobId: jobRef.id, status: 'Approved' };
+  });
+});
+
+// Durable per-recipient queue; a retry never resends a successful recipient.
+// Only confirmed provider rate limits retry automatically; ambiguous results
+// are exposed for management review rather than risking duplicate messages.
+async function processWebsiteIntakeDelivery(ref) {
+  const db = getFirestore();
+  await Promise.allSettled(DELIVERY_CHANNELS.map(async (channel) => {
+    const token = crypto.randomUUID();
+    const claimed = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return null;
+      const data = snap.data();
+      const delivery = { ...data.delivery };
+      const next = claimDelivery(delivery[channel], Date.now(), token);
+      if (!next) return null;
+      delivery[channel] = next;
+      tx.update(ref, { delivery, deliveryDueAt: deliveryDueAt(delivery) });
+      return next.state === 'sending' ? data : null;
+    });
+    if (!claimed) return;
+    const customer = channel === 'customer';
+    let outcome = 'sent';
+    try {
+      await sendEmailJs(
+        emailjsServiceId.value().trim(), emailjsTemplateId.value().trim(),
+        emailjsPublicKey.value().trim(), emailjsPrivateKey.value().trim(), {
+          to_email: customer ? claimed.email : 'info@siliconvalleysmarthands.com',
+          to_name: customer ? 'Customer' : 'SVSH management',
+          job_status: customer ? 'Request received' : 'New website request',
+          // No unverified location, scope or client identity in outgoing email.
+          job_task: 'Website service request', job_location: 'Pending review', tech_name: 'Not assigned',
+          status_message: customer
+            ? 'We received your request. Availability, pricing and dispatch are subject to review and confirmation.'
+            : 'A new public request is pending review in SV Smart Aide. Open the app to review the details.',
+          job_id: ref.id,
+        });
+    } catch (err) {
+      outcome = /^EmailJS 429:/.test(err.message) ? 'rateLimit'
+        : /^EmailJS 4\d\d:/.test(err.message) ? 'failed' : 'unknown';
+      console.error('Website intake notification failed', ref.id, channel, outcome);
+    }
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return;
+      const delivery = { ...snap.get('delivery') };
+      const next = completeDelivery(delivery[channel], token, outcome, Date.now());
+      if (!next) return;
+      delivery[channel] = next;
+      tx.update(ref, { delivery, deliveryDueAt: deliveryDueAt(delivery) });
+    });
+  }));
+}
+
+exports.notifyWebsiteIntake = onDocumentCreated({
+  document: 'websiteIntakes/{intakeId}',
+  secrets: [emailjsServiceId, emailjsTemplateId, emailjsPublicKey, emailjsPrivateKey],
+}, async (event) => {
+  if (!isLive() || !event.data) return;
+  await Promise.allSettled([
+    processWebsiteIntakeDelivery(event.data.ref),
+    notifyAdmins('', { title: 'New website request', body: 'Open the Incoming requests tab to review.', tag: 'intake-' + event.params.intakeId }),
+  ]);
+});
+
+exports.retryWebsiteIntakeEmails = onSchedule({
+  schedule: 'every 5 minutes',
+  secrets: [emailjsServiceId, emailjsTemplateId, emailjsPublicKey, emailjsPrivateKey],
+}, async () => {
+  if (!isLive()) return;
+  const due = await getFirestore().collection('websiteIntakes')
+    .where('deliveryDueAt', '>', 0).where('deliveryDueAt', '<=', Date.now()).limit(20).get();
+  await Promise.allSettled(due.docs.map(doc => processWebsiteIntakeDelivery(doc.ref)));
 });
 
 // ── Demo project only: gated persona sign-in and data reset ─────────────────────

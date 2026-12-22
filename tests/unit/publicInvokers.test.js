@@ -22,6 +22,7 @@ const ON_CALL = [
   'getInvoicePdf',
   'lookupAssetHistory',
   'resendInvoiceEmail',
+  'resolveWebsiteIntake', // verified admin only: explicitly reviewed contact association
   'resetDemoData', // demo project only: admin role
   'setClientCompany', // admin role
   'updateActiveJobClient', // admin role, validated client/company pair

@@ -1296,3 +1296,23 @@ describe('secure attachment records', () => {
     await assertFails(updateDoc(doc(as.client(), 'jobs/job-open'), { photoCounts: { before: 1, after: 1 } }));
   });
 });
+
+describe('website intake is private to management', () => {
+  it('staff can read, only the server can write; clients and technicians cannot see unverified requests', async () => {
+    await testEnv.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), 'websiteIntakes/test'), { email: CLIENT, status: 'Pending review' });
+      await setDoc(doc(context.firestore(), 'websiteIntakeStats/summary'), { received: 1 });
+    });
+    for (const staff of [as.admin(), as.assistant()]) {
+      await assertSucceeds(getDoc(doc(staff, 'websiteIntakes/test')));
+      await assertSucceeds(getDocs(collection(staff, 'websiteIntakes')));
+      await assertSucceeds(getDoc(doc(staff, 'websiteIntakeStats/summary')));
+      await assertFails(updateDoc(doc(staff, 'websiteIntakes/test'), { status: 'Approved' }));
+    }
+    for (const user of [as.client(), as.manager(), as.tech(), as.anon()]) {
+      await assertFails(getDoc(doc(user, 'websiteIntakes/test')));
+      await assertFails(getDoc(doc(user, 'websiteIntakeStats/summary')));
+      await assertFails(setDoc(doc(user, 'websiteIntakes/forged'), { status: 'Approved' }));
+    }
+  });
+});

@@ -558,6 +558,16 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    match /websiteIntakes/{intakeId} {
+      allow read: if isAdmin() || isAdminAssistant();
+      allow write: if false;
+    }
+
+    match /websiteIntakeStats/{statsId} {
+      allow read: if isAdmin() || isAdminAssistant();
+      allow write: if false;
+    }
+
     match /smsConsents/{consentId} {
       allow read: if isAdmin();
       allow create: if isSignedIn() &&
