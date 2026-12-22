@@ -47,7 +47,7 @@ import RequestForm from './features/RequestForm';
 import WebsiteIntakePanel from './features/WebsiteIntakePanel';
 import TodayJobs from './features/TodayJobs';
 import RescheduleRequests from './features/RescheduleRequests';
-import { isFieldRole, roleLabel } from './lib/roles';
+import { isFieldRole, requiresEmailVerification, roleLabel } from './lib/roles';
 import { BUSINESS_NAME, APP_DISPLAY_NAME } from './lib/branding';
 import {
   Briefcase,
@@ -1209,13 +1209,13 @@ function App() {
     );
   }
 
-  if ((profile?.role === 'client' || isFieldRole(profile?.role)) && !firebaseUser?.emailVerified) {
+  if (requiresEmailVerification(profile?.role, firebaseUser.emailVerified)) {
     return (
       <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
         <div className="max-w-lg w-full bg-slate-900 border border-slate-700 rounded-3xl p-8 shadow-2xl text-center">
           <h1 className="text-2xl font-bold">Verify your email</h1>
-          <p className="text-slate-400 mt-4">We sent a verification link to {firebaseUser?.email}. Open it, then continue. Your jobs appear after verification.</p>
-          {verifyMessage && <p className="text-amber-300 mt-4 text-sm">{verifyMessage}</p>}
+          <p className="text-slate-400 mt-4">Verify {firebaseUser.email} to continue. Open your verification email, or request a new link below.</p>
+          {verifyMessage && <p role="status" className="text-amber-300 mt-4 text-sm">{verifyMessage}</p>}
           <div className="mt-6 flex flex-col gap-3">
             <button
               onClick={async () => {
