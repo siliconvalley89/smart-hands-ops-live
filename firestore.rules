@@ -517,9 +517,22 @@ service cloud.firestore {
 
     match /jobBilling/{jobId} {
       allow read: if isAdmin() || (
-        clientCanApprove() && clientOwns(get(/databases/$(database)/documents/jobs/$(jobId)).data)
+        clientCanApprove() && clientOwns(get(/databases/$(database)/documents/jobs/$(jobId)).data) &&
+        (resource == null || (
+          (!resource.data.keys().hasAny(['billingSnapshot']) ||
+            (resource.data.billingSnapshot.companyId == clientCompany() &&
+              (clientCompany() != '' || resource.data.billingSnapshot.clientEmail == request.auth.token.email))) &&
+          (resource.data.get('billingOverride', null) == null ||
+            (resource.data.billingOverride.companyId == clientCompany() &&
+              (clientCompany() != '' || resource.data.billingOverride.clientEmail == request.auth.token.email)))
+        ))
       );
-      allow create, update, delete: if isAdmin();
+      // Clients may never change the bill-to snapshot. Even direct administrator
+      // writes must leave server-authored snapshots untouched.
+      allow create: if isAdmin() && !request.resource.data.keys().hasAny(['billingSnapshot', 'billingSnapshotAt', 'billingOverride', 'billingOverrideRevision']);
+      allow update: if isAdmin() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['billingSnapshot', 'billingSnapshotAt', 'billingOverride', 'billingOverrideRevision']);
+      allow delete: if isAdmin();
     }
 
     match /invoiceBilling/{docId} {
@@ -560,6 +573,13 @@ service cloud.firestore {
 
     match /websiteIntakes/{intakeId} {
       allow read: if isAdmin() || isAdminAssistant();
+      allow write: if false;
+    }
+
+    // Optional public billing suggestions are unverified and never exposed to
+    // operational staff or clients. Only the protected intake endpoint writes them.
+    match /websiteIntakeBilling/{intakeId} {
+      allow read: if isAdmin();
       allow write: if false;
     }
 

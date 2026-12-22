@@ -14,6 +14,7 @@ const median = (values) => {
 const locationKey = (job) => (job.location || '').trim().toLowerCase();
 
 export const buildReport = (jobs, paymentsByJob = {}) => {
+  jobs = jobs.filter(job => job.isTestData !== true);
   const locationCounts = jobs.reduce((counts, job) => {
     const key = locationKey(job);
     if (key) counts[key] = (counts[key] || 0) + 1;

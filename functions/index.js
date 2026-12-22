@@ -13,8 +13,9 @@ const { reminderStageFor } = require('./reminders');
 const { quoteTotalCents, quoteAcceptProblem, buildQuoteJob } = require('./quote');
 const Stripe = require('stripe');
 const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession, demoPaymentRecord } = require('./stripe');
-const { validateWebsiteIntake, canonicalIntake, consentRecord, requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery } = require('./websiteIntake');
+const { validateWebsiteIntake, canonicalIntake, splitIntakeBilling, consentRecord, requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery } = require('./websiteIntake');
 const { normalizeEmail } = require('./emails');
+const { parseBillingContact, parseContactProfile, readContactContext, notificationRecipients, invoiceIdentityMatches, effectiveBillingContext, snapshotForInvoice } = require('./companyContacts');
 const { authTemplateId, canRequestVerification, nextVerificationWindow, verificationParams } = require('./authEmails');
 const { operationalTemplates } = require('./operationalEmails');
 const { parseCompany, canApprove, ownsRecord, findOrCreateCompany, companyFields, syncRecordCompany, syncClientRecords } = require('./companies');
@@ -246,10 +247,33 @@ async function configuredOperationalTemplates(db, fallback) {
   return operationalTemplates(snap?.data(), fallback);
 }
 
+// A configured company may have multiple operational contacts; send each separately
+// (no exposed distribution list). Financial delivery has a single verified destination.
+async function sendRoutedEmail(record, category, serviceId, templateId, publicKey, privateKey, params) {
+  const db = getFirestore();
+  const collection = category === 'commercial' ? 'quotes' : 'jobs';
+  const current = (await db.collection(collection).doc(params.job_id).get()).data();
+  // Out-of-order triggers must not send details belonging to a previous company
+  // after an administrator has reassociated the underlying job or quote.
+  if (!current || current.isTestData === true || current.clientEmail !== record.clientEmail ||
+      (record.companyId && current.companyId !== record.companyId)) return;
+  const context = await readContactContext(db, current);
+  const recipients = notificationRecipients(context, category, { allowLegacyCompany: !isLive() });
+  if (!recipients.length) throw new Error('No verified ' + category + ' contact; review company contacts.');
+  const outcomes = await Promise.allSettled(recipients.map(email =>
+    sendEmailJs(serviceId, templateId, publicKey, privateKey, {
+      ...params, to_email: email,
+      // A job requested by an engineer may also notify the director.
+      // Use the verified company greeting instead of the other person's name.
+      to_name: context.companyId ? context.companyName || 'Client team' : params.to_name,
+    })));
+  if (outcomes.some(result => result.status === 'rejected')) throw new Error('One or more notification deliveries failed.');
+}
+
 // Sends a status-change email to the client via EmailJS REST API.
 // Only fires for the statuses that are meaningful to the client.
 async function sendClientStatusEmail(serviceId, templateId, publicKey, privateKey, jobId, job, newStatus) {
-  if (!job.clientEmail) return;
+  if (job.isTestData === true) return;
 
   const statusMessages = {
     'Assigned':          `${job.assignedTechName || 'A technician'} has been assigned to your request.`,
@@ -264,8 +288,7 @@ async function sendClientStatusEmail(serviceId, templateId, publicKey, privateKe
   if (!statusMessage) return;
 
   try {
-    await sendEmailJs(serviceId, templateId, publicKey, privateKey, {
-      to_email:       job.clientEmail,
+    await sendRoutedEmail(job, 'operational', serviceId, templateId, publicKey, privateKey, {
       to_name:        job.client || 'Valued Customer',
       job_status:     newStatus,
       job_task:       job.task || '',
@@ -274,7 +297,7 @@ async function sendClientStatusEmail(serviceId, templateId, publicKey, privateKe
       status_message: statusMessage,
       job_id:         jobId,
     });
-    console.log(`Status email sent to ${job.clientEmail} — status: ${newStatus}`);
+    console.log(`Status email sent for job ${jobId} — status: ${newStatus}`);
   } catch (err) {
     console.error('EmailJS send failed:', err.message);
   }
@@ -283,6 +306,7 @@ async function sendClientStatusEmail(serviceId, templateId, publicKey, privateKe
 // Fires when a new job document is created (auto-dispatch or admin creation)
 exports.notifyTechOnJobCreated = onDocumentCreated('jobs/{jobId}', async (event) => {
   if (await skipDuringDemoReset(event)) return null;
+  if (event.data.data().isTestData === true) return null;
   await sendDispatchNotification(event.params.jobId, event.data.data());
   return null;
 });
@@ -292,7 +316,7 @@ exports.notifyTechOnJobAssigned = onDocumentUpdated('jobs/{jobId}', async (event
   const before = event.data.before.data();
   const after = event.data.after.data();
 
-  if (!after.assignedTechEmail) return null;
+  if (after.isTestData === true || !after.assignedTechEmail) return null;
   if (before.assignedTechEmail === after.assignedTechEmail) return null;
 
   await sendDispatchNotification(event.params.jobId, after);
@@ -304,7 +328,7 @@ exports.notifyTechOnJobRescheduled = onDocumentUpdated('jobs/{jobId}', async (ev
   const before = event.data.before.data();
   const after = event.data.after.data();
 
-  if (!after.assignedTechEmail || before.assignedTechEmail !== after.assignedTechEmail) return null;
+  if (after.isTestData === true || !after.assignedTechEmail || before.assignedTechEmail !== after.assignedTechEmail) return null;
   const newStart = toMillisValue(after.scheduledFor);
   if (newStart == null || toMillisValue(before.scheduledFor) === newStart) return null;
 
@@ -413,7 +437,7 @@ async function refreshJobMediaCounts(jobId) {
 exports.notifyAdminsOnNewRequest = onDocumentCreated('jobs/{jobId}', async (event) => {
   if (await skipDuringDemoReset(event)) return null;
   const job = event.data.data();
-  if (job.createdByRole === 'admin') return null;
+  if (job.createdByRole === 'admin' || job.isTestData === true) return null;
   await notifyAdmins(event.params.jobId, {
     title: `New job request: ${job.task || 'Service'}`,
     body: [job.client, job.location].filter(Boolean).join('  |  ') || 'Open the app for details',
@@ -620,7 +644,7 @@ async function syncTechAvailability(email) {
     .get();
   const busy = jobsSnap.docs.some((d) => {
     const j = d.data();
-    return ACTIVE_FIELD_STATUSES.includes(j.status) && !j.checkOutAt;
+    return j.isTestData !== true && ACTIVE_FIELD_STATUSES.includes(j.status) && !j.checkOutAt;
   });
   await techSnap.docs[0].ref.update(busy ? { status: 'busy', lastAssignedAt: new Date() } : { status: 'available' });
 }
@@ -647,7 +671,7 @@ function distanceMiles(lat1, lon1, lat2, lon2) {
 exports.assignTechOnJobCreate = onDocumentCreated('jobs/{jobId}', async (event) => {
   if (await skipDuringDemoReset(event)) return null;
   const job = event.data.data();
-  if (!APP_CREATOR_ROLES.includes(job.createdByRole)) return null;
+  if (job.isTestData === true || !APP_CREATOR_ROLES.includes(job.createdByRole)) return null;
   if (job.status !== 'Pending' || job.assignedTechEmail) return null;
   if (typeof job.lat !== 'number' || typeof job.lng !== 'number') return null;
 
@@ -819,7 +843,7 @@ async function getInvoiceBalance(jobId, transaction) {
 async function reserveReminder(db, jobRef, now) {
   return db.runTransaction(async (tx) => {
     const job = (await tx.get(jobRef)).data();
-    if (job?.invoiceSent !== true) return null;
+    if (job?.invoiceSent !== true || job.isTestData === true) return null;
     const signedOff = job.adminSignedOffAt?.toMillis?.();
     if (!Number.isFinite(signedOff)) return null;
     const dueMs = signedOff + NET_TERMS_DAYS * DAY_MS;
@@ -828,12 +852,16 @@ async function reserveReminder(db, jobRef, now) {
 
     const { billing, balance } = await getInvoiceBalance(jobRef.id, tx);
     if (!Number.isFinite(balance) || balance <= 0) return null;
-    const item = { jobId: jobRef.id, job, balance, daysOverdue };
+    const context = effectiveBillingContext(await readContactContext(db, job, tx), billing);
+    const billingEmail = invoiceIdentityMatches(billing.billingSnapshot, context)
+      ? notificationRecipients(context, 'billing', { allowLegacyCompany: !isLive() })[0] : '';
+    const item = { jobId: jobRef.id, job, balance, daysOverdue, billingEmail,
+      billingName: context.profile?.billingContactName || job.client || 'Valued Customer' };
     // Include partial days in the digest without reserving a customer reminder.
     if (daysOverdue < 1) return item;
     const stage = reminderStageFor(daysOverdue, REMINDER_STAGES);
     const previous = billing.paymentReminderStage ?? 0;
-    if (!job.clientEmail?.trim() || billing.paymentReminderPending ||
+    if (!billingEmail || billing.paymentReminderPending ||
         !Number.isInteger(previous) || previous < 0 || stage <= previous) return item;
 
     tx.set(db.collection('jobBilling').doc(jobRef.id), {
@@ -876,11 +904,11 @@ exports.sendPaymentReminders = onSchedule(
           const item = await reserveReminder(db, jobDoc.ref, now);
           if (!item) continue;
           overdue.push(item);
-          const { job, stage, daysOverdue, balance } = item;
+          const { job, stage, daysOverdue, balance, billingEmail, billingName } = item;
           if (!stage) continue;
           await sendEmailJs(serviceId, templateId, publicKey, privateKey, {
-            to_email:       job.clientEmail,
-            to_name:        job.client || 'Valued Customer',
+            to_email:       billingEmail,
+            to_name:        billingName,
             job_status:     'Payment reminder',
             job_task:       job.task || '',
             job_location:   job.location || '',
@@ -907,7 +935,7 @@ exports.sendPaymentReminders = onSchedule(
     const total = overdue.reduce((sum, item) => sum + item.balance, 0);
     const lines = overdue
       .sort((a, b) => b.daysOverdue - a.daysOverdue)
-      .map((item) => `${item.job.client || 'Unnamed client'} (${item.jobId}): $${item.balance.toFixed(2)}, ${item.daysOverdue} day(s) overdue`);
+      .map((item) => `${item.job.client || 'Unnamed client'} (${item.jobId}): $${item.balance.toFixed(2)}, ${item.daysOverdue} day(s) overdue${item.billingEmail ? '' : ' — billing contact needs review'}`);
     const digestMessage = `${overdue.length} overdue invoice(s), $${total.toFixed(2)} total:\n${lines.join('\n')}`;
 
     const adminsSnap = await db.collection('users').where('role', '==', 'admin').get();
@@ -939,22 +967,34 @@ async function sendInvoiceEmail(jobId, job) {
   const publicKey = emailjsPublicKey.value().trim();
   const privateKey = emailjsPrivateKey.value().trim();
 
-  const { balance } = await getInvoiceBalance(jobId);
-  const billingRef = getFirestore().collection('jobBilling').doc(jobId);
+  const db = getFirestore();
+  const billingRef = db.collection('jobBilling').doc(jobId);
   try {
+    const current = (await db.collection('jobs').doc(jobId).get()).data();
+    if (!current?.adminSignedOff || !current.invoicePdfPath || current.invoicePdfPath !== job.invoicePdfPath) {
+      throw new Error('Invoice is no longer available for this job.');
+    }
+    job = current;
+    const { billing, balance } = await getInvoiceBalance(jobId);
+    if (job.isTestData === true) throw new Error('Test data: invoice delivery disabled.');
+    const context = effectiveBillingContext(await readContactContext(db, job), billing);
+    const recipient = invoiceIdentityMatches(billing.billingSnapshot, context)
+      ? notificationRecipients(context, 'billing', { allowLegacyCompany: !isLive() })[0] : '';
+    if (!recipient) throw new Error('No verified billing contact for this invoice. Review company contacts.');
     await sendEmailJs(serviceId, templateId, publicKey, privateKey, {
-      to_email:     job.clientEmail,
-      to_name:      job.client || 'Valued Customer',
+      to_email:     recipient,
+      to_name:      context.profile?.billingContactName || job.client || 'Valued Customer',
       job_id:       jobId,
       amount_due:   `$${balance.toFixed(2)}`,
       invoice_link: appUrl(),
     });
+    await billingRef.set({ invoiceEmailError: FieldValue.delete(), invoiceEmailSentAt: new Date(), invoiceEmailSentWith: 'link', invoiceEmailSentTo: recipient }, { merge: true });
+    return recipient;
   } catch (err) {
     console.error(`Invoice email failed for job ${jobId}:`, err.message);
     await billingRef.set({ invoiceEmailError: err.message, invoiceEmailAttemptedAt: new Date() }, { merge: true });
     throw err;
   }
-  await billingRef.set({ invoiceEmailSentAt: new Date(), invoiceEmailSentWith: 'link' }, { merge: true });
 }
 
 exports.sendInvoiceEmailOnSignOff = onDocumentUpdated(
@@ -965,7 +1005,7 @@ exports.sendInvoiceEmailOnSignOff = onDocumentUpdated(
   async (event) => {
     const before = event.data.before.data();
     const after = event.data.after.data();
-    if (!after.invoicePdfPath || after.invoicePdfPath === before.invoicePdfPath || !after.clientEmail) return;
+    if (!after.invoicePdfPath || after.invoicePdfPath === before.invoicePdfPath || !after.adminSignedOff) return;
     await sendInvoiceEmail(event.params.jobId, after).catch(() => {});
   },
 );
@@ -973,22 +1013,169 @@ exports.sendInvoiceEmailOnSignOff = onDocumentUpdated(
 exports.resendInvoiceEmail = onCall(
   { secrets: [emailjsServiceId, emailjsInvoiceTemplateId, emailjsPublicKey, emailjsPrivateKey] },
   async (request) => {
-    if (request.auth?.token?.role !== 'admin') throw new HttpsError('permission-denied', 'Only admins can resend invoices.');
+    requireVerifiedAdmin(request);
     const jobId = request.data?.jobId;
     if (!jobId) throw new HttpsError('invalid-argument', 'Missing job.');
     const snap = await getFirestore().collection('jobs').doc(jobId).get();
     if (!snap.exists) throw new HttpsError('not-found', 'Job not found.');
     const job = snap.data();
     if (!job.adminSignedOff || !job.invoicePdfPath) throw new HttpsError('failed-precondition', 'Sign off the work before sending the invoice.');
-    if (!job.clientEmail) throw new HttpsError('failed-precondition', 'This job has no client email.');
     try {
-      await sendInvoiceEmail(jobId, job);
-    } catch (err) {
-      throw new HttpsError('internal', `Invoice email failed: ${err.message}`);
+      return { sentTo: await sendInvoiceEmail(jobId, job) };
+    } catch {
+      throw new HttpsError('failed-precondition', 'Invoice email not confirmed. Check company billing contacts and delivery history before retrying.');
     }
-    return { sentTo: job.clientEmail };
   },
 );
+
+// Verified administrators approve separate contact endpoints. Company membership,
+// login email, account roles and historical jobs are deliberately untouched.
+function requireVerifiedAdmin(request) {
+  if (request.auth?.token?.role !== 'admin' || request.auth.token.email_verified !== true) {
+    throw new HttpsError('permission-denied', 'Verified administrators only.');
+  }
+}
+function requiredDocumentId(value) {
+  if (typeof value !== 'string' || !value || value.length > 150 || value.includes('/')) {
+    throw new HttpsError('invalid-argument', 'Invalid record ID.');
+  }
+  return value;
+}
+exports.setCompanyContacts = onCall(async request => {
+  requireVerifiedAdmin(request);
+  const companyId = requiredDocumentId(request.data?.companyId);
+  const profile = parseContactProfile(request.data?.contactProfile);
+  if (!profile || request.data?.confirmed !== true) {
+    throw new HttpsError('invalid-argument', 'Provide and independently verify all company contact fields.');
+  }
+  const db = getFirestore();
+  const ref = db.collection('companies').doc(companyId);
+  const audit = db.collection('auditLog').doc();
+  return db.runTransaction(async tx => {
+    const company = await tx.get(ref);
+    if (!company.exists) throw new HttpsError('not-found', 'Company not found.');
+    const previous = company.get('contactProfile') || null;
+    const revision = previous?.revision || 0;
+    if (request.data.revision !== revision) throw new HttpsError('aborted', 'This company changed. Reload before saving.');
+    const next = { ...profile, verified: true, revision: revision + 1,
+      verifiedBy: request.auth.token.email, verifiedAt: FieldValue.serverTimestamp() };
+    tx.update(ref, { contactProfile: next });
+    tx.create(audit, { entityType: 'account', action: 'companyContactsChanged',
+      actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp(),
+      details: { companyId, company: company.get('name'), previous, next } });
+    return { revision: revision + 1 };
+  });
+});
+
+// A one-off project or client without a login can use a verified per-job
+// billing override. It stays private and does not change the company default.
+exports.setJobBillingContact = onCall(async request => {
+  requireVerifiedAdmin(request);
+  const jobId = requiredDocumentId(request.data?.jobId);
+  const db = getFirestore();
+  const jobRef = db.collection('jobs').doc(jobId);
+  const billingRef = db.collection('jobBilling').doc(jobId);
+  const audit = db.collection('auditLog').doc();
+  const remove = request.data?.useCompanyDefault === true;
+  const parsed = remove ? null : parseBillingContact(request.data?.billingContact);
+  if (!remove && (!parsed || request.data?.confirmed !== true)) {
+    throw new HttpsError('invalid-argument', 'Independently verify the billing name, contact, email and address.');
+  }
+  return db.runTransaction(async tx => {
+    const [jobDoc, billingDoc] = await Promise.all([tx.get(jobRef), tx.get(billingRef)]);
+    if (!jobDoc.exists) throw new HttpsError('not-found', 'Job not found.');
+    const job = jobDoc.data();
+    if (job.invoiceSent || job.invoicePdfPath || billingDoc.get('billingSnapshot')) {
+      throw new HttpsError('failed-precondition', 'Invoice billing details are locked. Do not rewrite an issued invoice.');
+    }
+    const context = await readContactContext(db, job, tx);
+    if (context.blocked) throw new HttpsError('failed-precondition', 'Review the job association first.');
+    const previous = billingDoc.get('billingOverride') || null;
+    const revision = billingDoc.get('billingOverrideRevision') || 0;
+    if (request.data.revision !== revision) throw new HttpsError('aborted', 'Billing details changed. Reload and try again.');
+    const next = parsed ? { ...parsed, companyId: context.companyId, clientEmail: context.email,
+      verified: true, verifiedBy: request.auth.token.email, verifiedAt: FieldValue.serverTimestamp() } : null;
+    tx.set(billingRef, { billingOverride: next, billingOverrideRevision: revision + 1 }, { merge: true });
+    tx.create(audit, { entityType: 'job', jobId, action: 'billingContactChanged',
+      actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp(), details: { previous, next } });
+    return { revision: revision + 1 };
+  });
+});
+
+// Historical synthetic records are classified explicitly, never guessed by name
+// or deleted. A website intake and its approved job are classified together.
+exports.excludeTestRecord = onCall(async request => {
+  requireVerifiedAdmin(request);
+  if (request.data?.confirmed !== true || !['job', 'intake'].includes(request.data?.type)) {
+    throw new HttpsError('invalid-argument', 'Confirm the record is synthetic.');
+  }
+  const id = requiredDocumentId(request.data.id);
+  const db = getFirestore();
+  const jobRef = db.collection('jobs').doc(id);
+  const intakeRef = db.collection('websiteIntakes').doc(id);
+  const statsRef = db.collection('websiteIntakeStats').doc('summary');
+  const audit = db.collection('auditLog').doc();
+  return db.runTransaction(async tx => {
+    const [jobDoc, intakeDoc, stats] = await Promise.all([tx.get(jobRef), tx.get(intakeRef), tx.get(statsRef)]);
+    const job = jobDoc.data();
+    const intake = intakeDoc.data();
+    if (request.data.type === 'job' ? !job : !intake) throw new HttpsError('not-found', 'Record not found.');
+    const linked = job?.source === 'website' && job.websiteIntakeVersion === 3 && intake?.jobId === id;
+    if (request.data.type === 'intake' && intake.status === 'Approved' && !linked) {
+      throw new HttpsError('failed-precondition', 'Review the linked job before classifying this intake.');
+    }
+    const markJob = job && (request.data.type === 'job' || linked) && job.isTestData !== true;
+    const markIntake = intake && (request.data.type === 'intake' || linked) && intake.isTestData !== true;
+    if (!markJob && !markIntake) return { excluded: true };
+    const marker = { isTestData: true, testDataMarkedBy: request.auth.token.email, testDataMarkedAt: FieldValue.serverTimestamp() };
+    if (markIntake) {
+      const keys = ['received', ...(intake.status === 'Approved' ? ['approved'] : intake.status === 'Declined' ? ['declined'] : [])];
+      // Never underflow existing aggregate counters. An inconsistent historical
+      // counter requires a dedicated reconciliation before changing it.
+      if (keys.some(key => !Number.isInteger(stats.get(key)) || stats.get(key) < 1)) {
+        throw new HttpsError('failed-precondition', 'Intake counters require reconciliation.');
+      }
+      tx.update(intakeRef, { ...marker, deliveryDueAt: null, ...(intake.status === 'Pending review' ? { status: 'Excluded test', testOriginalStatus: intake.status } : {}) });
+      tx.set(statsRef, Object.fromEntries(keys.map(key => [key, FieldValue.increment(-1)])), { merge: true });
+    }
+    if (markJob) tx.update(jobRef, marker);
+    tx.create(audit, { entityType: markJob ? 'job' : 'intake', ...(markJob ? { jobId: id } : {}),
+      action: 'testDataExcluded', actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp(),
+      details: { recordId: id, jobExcluded: Boolean(markJob), intakeExcluded: Boolean(markIntake) } });
+    return { excluded: true };
+  });
+});
+
+// Freeze the bill-to identity before the admin builds a new PDF. A failed upload
+// can be retried using the same snapshot. Profile edits do not rewrite issued PDFs.
+exports.prepareInvoiceBilling = onCall(async request => {
+  requireVerifiedAdmin(request);
+  const jobId = requiredDocumentId(request.data?.jobId);
+  const db = getFirestore();
+  const jobRef = db.collection('jobs').doc(jobId);
+  const billingRef = db.collection('jobBilling').doc(jobId);
+  return db.runTransaction(async tx => {
+    const [jobDoc, billingDoc] = await Promise.all([tx.get(jobRef), tx.get(billingRef)]);
+    if (!jobDoc.exists) throw new HttpsError('not-found', 'Job not found.');
+    const job = jobDoc.data();
+    const existing = billingDoc.get('billingSnapshot');
+    if (job.invoicePdfPath) throw new HttpsError('failed-precondition', 'Invoice already issued. Use its saved PDF.');
+    if (job.isTestData === true) throw new HttpsError('failed-precondition', 'Test data cannot be invoiced.');
+    const context = effectiveBillingContext(await readContactContext(db, job, tx), billingDoc.data());
+    if (existing) {
+      if (!invoiceIdentityMatches(existing, context) || !notificationRecipients(context, 'billing', { allowLegacyCompany: !isLive() }).length) throw new HttpsError('failed-precondition', 'Job association changed. Review the billing snapshot.');
+      return existing;
+    }
+    if (!context.companyId && !context.override && job.source === 'website' && job.websiteIntakeVersion === 3) {
+      const suggestion = await tx.get(db.collection('websiteIntakeBilling').doc(jobId));
+      if (suggestion.exists) throw new HttpsError('failed-precondition', 'Review the website billing suggestion and save a verified job billing contact before invoicing.');
+    }
+    const snapshot = snapshotForInvoice(context, job, { allowLegacyCompany: !isLive() });
+    if (!snapshot) throw new HttpsError('failed-precondition', 'Verify billing details under Team & tools → Company contacts, or set a verified job billing override before issuing the invoice.');
+    tx.set(billingRef, { billingSnapshot: snapshot, billingSnapshotAt: FieldValue.serverTimestamp() }, { merge: true });
+    return snapshot;
+  });
+});
 
 // The signed-in client's login and profile. Throws unless they are verified and allowed to approve
 // and pay for their company (company team members are not).
@@ -1012,6 +1199,10 @@ exports.getInvoicePdf = onCall(async (request) => {
   if (token?.role !== 'admin') {
     const client = await requireClientApprover(request, 'You cannot access this invoice.');
     if (!ownsRecord(client.user, client.email, job)) throw new HttpsError('permission-denied', 'You cannot access this invoice.');
+    const billing = await getFirestore().collection('jobBilling').doc(jobId).get();
+    if (!invoiceIdentityMatches(billing.get('billingSnapshot'), { companyId: client.user.companyId || '', email: normalizeEmail(client.email) })) {
+      throw new HttpsError('permission-denied', 'Invoice ownership requires administrative review.');
+    }
   }
   if (!job.adminSignedOff || !job.invoicePdfPath) throw new HttpsError('failed-precondition', 'This invoice is not available yet.');
   const [pdfBytes] = await getStorage().bucket().file(job.invoicePdfPath).download();
@@ -1299,7 +1490,7 @@ exports.sendQuoteEmailOnSend = onDocumentUpdated(
   async (event) => {
     const before = event.data.before.data();
     const after = event.data.after.data();
-    if (after.status !== 'Sent' || before.status === 'Sent' || !after.clientEmail) return;
+    if (after.status !== 'Sent' || before.status === 'Sent' || after.isTestData === true) return;
 
     const quoteId = event.params.quoteId;
     const total = quoteTotalCents(after.lines, after.serviceFee) / 100;
@@ -1307,13 +1498,12 @@ exports.sendQuoteEmailOnSend = onDocumentUpdated(
       month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/Los_Angeles',
     });
     try {
-      await sendEmailJs(
+      await sendRoutedEmail(after, 'commercial',
         emailjsServiceId.value().trim(),
         emailjsTemplateId.value().trim(),
         emailjsPublicKey.value().trim(),
         emailjsPrivateKey.value().trim(),
         {
-          to_email:       after.clientEmail,
           to_name:        after.client || 'Valued Customer',
           job_status:     'Quote ready',
           job_task:       after.task || '',
@@ -1396,19 +1586,19 @@ exports.emailClientOnRescheduleDecision = onDocumentUpdated(
 
     const jobSnap = await getFirestore().collection('jobs').doc(after.jobId).get();
     const job = jobSnap.data() || {};
+    if (!jobSnap.exists || job.isTestData === true) return;
     const start = job.scheduledFor?.toDate ? job.scheduledFor.toDate() : null;
     const when = start
       ? start.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' })
       : '';
     const approved = after.status === 'Approved';
     try {
-      await sendEmailJs(
+      await sendRoutedEmail(job, 'operational',
         emailjsServiceId.value().trim(),
         emailjsTemplateId.value().trim(),
         emailjsPublicKey.value().trim(),
         emailjsPrivateKey.value().trim(),
         {
-          to_email:       after.clientEmail,
           to_name:        job.client || 'Valued Customer',
           job_status:     approved ? 'Rescheduled' : 'Reschedule declined',
           job_task:       job.task || '',
@@ -1436,7 +1626,11 @@ exports.createPaymentCheckout = onCall({ secrets: [stripeSecretKey] }, async (re
   const job = snap.data();
   if (!ownsRecord(client.user, client.email, job)) throw new HttpsError('permission-denied', 'This job is not yours.');
 
-  const { balance } = await getInvoiceBalance(jobId);
+  const { billing, balance } = await getInvoiceBalance(jobId);
+  if (job.isTestData === true) throw new HttpsError('failed-precondition', 'Test data cannot be paid.');
+  if (!invoiceIdentityMatches(billing.billingSnapshot, { companyId: client.user.companyId || '', email: normalizeEmail(client.email) })) {
+    throw new HttpsError('permission-denied', 'Invoice ownership requires administrative review.');
+  }
   const balanceCents = Math.round(balance * 100);
   const problem = checkoutProblem({ job, balanceCents });
   if (problem) throw new HttpsError('failed-precondition', problem);
@@ -1469,8 +1663,15 @@ exports.createPaymentCheckout = onCall({ secrets: [stripeSecretKey] }, async (re
       if (action === 'expire') await stripe.checkout.sessions.expire(previous.id);
     }
 
+    const contactContext = effectiveBillingContext(await readContactContext(db, job), billing);
+    // Existing sessions are reused above without modification. New sessions use
+    // the verified billing mailbox when configured; payer metadata stays the login.
+    if (contactContext.blocked || !invoiceIdentityMatches(billing.billingSnapshot, contactContext)) {
+      throw new HttpsError('failed-precondition', 'Invoice ownership requires administrative review.');
+    }
+    const billingEmail = notificationRecipients(contactContext, 'billing')[0] || client.email;
     const session = await stripe.checkout.sessions.create(
-      checkoutSessionParams({ jobId, job, amountCents: balanceCents, payer: client }),
+      checkoutSessionParams({ jobId, job, amountCents: balanceCents, payer: client, billingEmail }),
       { idempotencyKey: `checkout-${jobId}-${client.uid}-${balanceCents}-${previous?.id || 'none'}-${Math.floor(Date.now() / (10 * 60 * 1000))}` },
     );
     // An idempotent replay can return a session that has already settled; the client should retry in a few minutes
@@ -1838,6 +2039,7 @@ exports.createJobFromWebsite = onRequest({ invoker: 'public', cors: ['https://ww
     }
 
     const data = canonicalIntake(body);
+    const { operational, suggestion } = splitIntakeBilling(data);
     // Never create a customer-visible job directly from unauthenticated input.
     const intakeRef = db.collection('websiteIntakes').doc();
     const receiptRef = version2 ? db.collection('websiteIntakeReceipts').doc(body.submissionId.toLowerCase()) : null;
@@ -1854,8 +2056,11 @@ exports.createJobFromWebsite = onRequest({ invoker: 'public', cors: ['https://ww
           return { jobId: receipt.get('jobId') };
         }
       }
-      tx.create(intakeRef, { ...data, status: 'Pending review', createdAt: FieldValue.serverTimestamp(),
+      tx.create(intakeRef, { ...operational, status: 'Pending review', createdAt: FieldValue.serverTimestamp(),
         delivery, deliveryDueAt: deliveryDueAt(delivery) });
+      if (suggestion) tx.create(db.collection('websiteIntakeBilling').doc(intakeRef.id), {
+        ...suggestion, verified: false, createdAt: FieldValue.serverTimestamp(),
+      });
       if (consent) tx.create(db.collection('smsConsents').doc(intakeRef.id), consent);
       if (receiptRef) tx.create(receiptRef, { jobId: intakeRef.id, fingerprint, createdAt: FieldValue.serverTimestamp() });
       tx.set(stats, { received: FieldValue.increment(1) }, { merge: true });
@@ -1924,6 +2129,7 @@ exports.resolveWebsiteIntake = onCall(async (request) => {
     const snap = await tx.get(intakeRef);
     if (!snap.exists) throw new HttpsError('not-found', 'Request not found.');
     const data = snap.data();
+    if (data.isTestData === true) throw new HttpsError('failed-precondition', 'Synthetic requests cannot be approved.');
     if (data.status !== 'Pending review') {
       if (data.status === 'Approved' && action === 'approve') return { jobId: data.jobId, status: data.status };
       if (data.status === 'Declined' && action === 'decline') return { status: data.status };
@@ -1977,6 +2183,7 @@ async function processWebsiteIntakeDelivery(ref) {
       const snap = await tx.get(ref);
       if (!snap.exists) return null;
       const data = snap.data();
+      if (data.isTestData === true) return null;
       const delivery = { ...data.delivery };
       const next = claimDelivery(delivery[channel], Date.now(), token);
       if (!next) return null;
@@ -2008,7 +2215,7 @@ async function processWebsiteIntakeDelivery(ref) {
     }
     await db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
-      if (!snap.exists) return;
+      if (!snap.exists || snap.get('isTestData') === true) return;
       const delivery = { ...snap.get('delivery') };
       const next = completeDelivery(delivery[channel], token, outcome, Date.now());
       if (!next) return;

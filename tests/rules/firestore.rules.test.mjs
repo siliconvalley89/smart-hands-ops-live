@@ -1316,3 +1316,42 @@ describe('website intake is private to management', () => {
     }
   });
 });
+
+describe('private company billing contact separation', () => {
+  beforeEach(() => testEnv.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    await setDoc(doc(db, 'companies/acme'), { name: 'Acme', contactProfile: { verified: true, billingEmail: 'ap@example.invalid' } });
+    await setDoc(doc(db, 'jobs/private-invoice'), { clientEmail: MEMBER, companyId: 'acme', status: 'Completed', billingMigrated: true, invoiceSent: true });
+    await setDoc(doc(db, 'jobBilling/private-invoice'), { serviceFee: 100, billingSnapshot: { companyId: 'acme', clientEmail: MEMBER, billingEmail: 'ap@example.invalid' } });
+    await setDoc(doc(db, 'jobs/no-billing-yet'), { clientEmail: MEMBER, companyId: 'acme', status: 'Pending', billingMigrated: true, invoiceSent: false });
+    await setDoc(doc(db, 'websiteIntakeBilling/suggestion'), { billingEmail: 'unverified@example.invalid', verified: false });
+  }));
+
+  it('keeps company contacts and public suggestions admin-only, server-write-only', async () => {
+    for (const ctx of [as.member(), as.manager(), as.outsider(), as.tech(), as.assistant(), as.anon()]) {
+      await assertFails(getDoc(doc(ctx, 'companies/acme')));
+      await assertFails(getDoc(doc(ctx, 'websiteIntakeBilling/suggestion')));
+    }
+    await assertSucceeds(getDoc(doc(as.admin(), 'companies/acme')));
+    await assertSucceeds(getDoc(doc(as.admin(), 'websiteIntakeBilling/suggestion')));
+    await assertFails(updateDoc(doc(as.admin(), 'companies/acme'), { contactProfile: { billingEmail: 'changed@example.invalid' } }));
+    await assertFails(setDoc(doc(as.admin(), 'websiteIntakeBilling/new'), { verified: true }));
+  });
+
+  it('preserves manager access and denies member, technician and assistant access to billing snapshots', async () => {
+    await assertSucceeds(getDoc(doc(as.manager(), 'jobBilling/private-invoice')));
+    await assertSucceeds(getDoc(doc(as.manager(), 'jobBilling/no-billing-yet')));
+    for (const ctx of [as.member(), as.outsider(), as.tech(), as.assistant()]) {
+      await assertFails(getDoc(doc(ctx, 'jobBilling/private-invoice')));
+    }
+    await assertFails(updateDoc(doc(as.manager(), 'jobBilling/private-invoice'), { billingSnapshot: { companyId: 'acme' } }));
+    await assertFails(updateDoc(doc(as.admin(), 'jobBilling/private-invoice'), { billingSnapshot: { companyId: 'acme' } }));
+    await assertFails(setDoc(doc(as.admin(), 'jobBilling/new'), { billingOverride: { verified: true } }));
+    await assertSucceeds(updateDoc(doc(as.admin(), 'jobBilling/private-invoice'), { updatedAt: new Date() }));
+  });
+
+  it('a reassociated job does not grant another company access to the original snapshot', async () => {
+    await testEnv.withSecurityRulesDisabled(context => updateDoc(doc(context.firestore(), 'jobs/private-invoice'), { companyId: 'globex', clientEmail: OUTSIDER }));
+    await assertFails(getDoc(doc(as.outsider(), 'jobBilling/private-invoice')));
+  });
+});

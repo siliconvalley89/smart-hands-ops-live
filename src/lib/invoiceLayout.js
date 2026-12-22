@@ -77,9 +77,15 @@ export function drawInvoice(pdf, { job, billing, logoDataUrl, businessName, invo
   pdf.text('BILL TO', left, y);
   pdf.text('SERVICE', serviceColumn, y);
   setText(11, 'normal', navy);
-  const billLines = [...pdf.splitTextToSize(job.client || 'N/A', 260), ...pdf.splitTextToSize(job.location || 'N/A', 260)];
+  const snapshot = job.billingSnapshot;
+  const billLines = snapshot
+    ? [snapshot.billingName, snapshot.billingContactName === snapshot.billingName ? '' : snapshot.billingContactName,
+      snapshot.billingAddress || 'Billing address not provided', snapshot.billingEmail]
+      .filter(Boolean).flatMap(value => pdf.splitTextToSize(value, 260))
+    : [...pdf.splitTextToSize(job.clientCompany || job.companyName || job.client || 'N/A', 260), 'Billing address not on file'];
   const serviceLines = [
     ...pdf.splitTextToSize(job.task || 'N/A', right - serviceColumn),
+    ...pdf.splitTextToSize(`Site: ${job.location || 'N/A'}`, right - serviceColumn),
     ...pdf.splitTextToSize(`Assigned tech: ${job.assignedTechName || 'N/A'}`, right - serviceColumn),
   ];
   billLines.forEach((line, index) => pdf.text(line, left, y + 16 + index * 14));
@@ -90,8 +96,14 @@ export function drawInvoice(pdf, { job, billing, logoDataUrl, businessName, invo
   pdf.text('SERVICE DETAILS', left, y);
   setText(10, 'normal', navy);
   const detailLines = pdf.splitTextToSize(job.details || 'N/A', width);
-  detailLines.forEach((line, index) => pdf.text(line, left, y + 16 + index * 13));
-  y += 16 + detailLines.length * 13 + 14;
+  y += 16;
+  detailLines.forEach(line => {
+    if (y > bottom - 20) { pdf.addPage(); y = 60; setText(10, 'normal', navy); }
+    pdf.text(line, left, y);
+    y += 13;
+  });
+  y += 14;
+  if (y > bottom - 50) { pdf.addPage(); y = 60; }
 
   const colDesc = left + 8;
   const descWidth = 330;

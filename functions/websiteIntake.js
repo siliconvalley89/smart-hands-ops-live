@@ -12,9 +12,13 @@ const FIELD_MAX_LENGTH = {
   preferredTimeZone: 64,
   scopeOfWork: 2000,
   submissionId: 36,
+  billingCompany: 160,
+  billingContactName: 120,
+  billingEmail: 254,
+  billingAddress: 500,
 };
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_PATTERN = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
 const SMS_CONSENT_VERSION = 'v1.2';
 const SMS_CONSENT_DISCLOSURE = 'By checking this box, you agree to receive customer care SMS messages from Silicon Valley Smart Hands LLC at the phone number provided, including scheduling, job status, and notices of new chat messages about your service. Consent is not a condition of purchase. Msg & data rates may apply. Message frequency varies. Reply HELP for help or STOP to opt out.';
@@ -36,6 +40,7 @@ function validateWebsiteIntake(body = {}) {
   }
   if (!body.fullName?.trim() || !body.email?.trim() || !body.phone?.trim() || !body.serviceType?.trim()) return 'fullName, email, phone, and serviceType are required';
   if (!EMAIL_PATTERN.test(body.email.trim())) return 'Invalid email address';
+  if (body.billingEmail?.trim() && !EMAIL_PATTERN.test(body.billingEmail.trim())) return 'Invalid billing email address';
   if (body.phone.replace(/\D/g, '').length < 7) return 'Invalid phone number';
   if (body.preferredStartDate && !validDate(body.preferredStartDate)) return 'Invalid preferredStartDate';
   const hasTime = Boolean(body.preferredStartTime || body.preferredEndTime);
@@ -58,12 +63,21 @@ function canonicalIntake(body) {
     if (field !== 'submissionId') result[field] = (body[field] || '').trim();
   }
   // Keep pre-Phase-2 fingerprints stable for submissions without a time window.
-  for (const field of ['preferredStartTime', 'preferredEndTime', 'preferredTimeZone']) {
+  for (const field of ['preferredStartTime', 'preferredEndTime', 'preferredTimeZone', 'billingCompany', 'billingContactName', 'billingEmail', 'billingAddress']) {
     if (!result[field]) delete result[field];
   }
   result.email = result.email.toLowerCase();
+  if (result.billingEmail) result.billingEmail = result.billingEmail.toLowerCase();
   result.smsConsent = body.smsConsent === true;
   return result;
+}
+
+// Public billing input is only a suggestion, isolated from both the operational
+// intake (visible to assistants) and the verified company profile.
+function splitIntakeBilling(data) {
+  const { billingCompany, billingContactName, billingEmail, billingAddress, ...operational } = data;
+  const suggestion = Object.fromEntries(Object.entries({ billingCompany, billingContactName, billingEmail, billingAddress }).filter(([, value]) => Boolean(value)));
+  return { operational, suggestion: Object.keys(suggestion).length ? suggestion : null };
 }
 
 function consentRecord(data, timestamp) {
@@ -105,4 +119,4 @@ function completeDelivery(channel, token, outcome, now) {
   return { ...channel, state: outcome === 'unknown' ? 'unknown' : 'failed', dueAt: null, token: null };
 }
 
-module.exports = { requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery, validateWebsiteIntake, canonicalIntake, consentRecord, SMS_CONSENT_VERSION, SMS_CONSENT_DISCLOSURE };
+module.exports = { requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery, validateWebsiteIntake, canonicalIntake, splitIntakeBilling, consentRecord, SMS_CONSENT_VERSION, SMS_CONSENT_DISCLOSURE };

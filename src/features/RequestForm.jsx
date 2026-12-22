@@ -31,7 +31,7 @@ export default function RequestForm({
             />
           </label>
           <label className="block">
-            <span className="text-slate-300 text-sm">Email</span>
+            <span className="text-slate-300 text-sm">Job contact / login email</span>
             <input
               value={requestForm.email}
               onChange={(e) => setRequestForm((prev) => ({ ...prev, email: e.target.value }))}
@@ -52,7 +52,7 @@ export default function RequestForm({
             />
           </label>
           <label className="block">
-            <span className="text-slate-300 text-sm">Location</span>
+            <span className="text-slate-300 text-sm">Service location (not billing address)</span>
             <input
               value={requestForm.location}
               onChange={(e) => setRequestForm((prev) => ({ ...prev, location: e.target.value }))}
@@ -111,6 +111,9 @@ export default function RequestForm({
             />
           </label>
         </div>
+        {profile.role === 'client' && profile.companyId && (
+          <p className="text-sm text-slate-400">Invoices use the verified billing profile for your company. Contact SVSH to request a billing change; this service request will not change your billing details.</p>
+        )}
         {profile.role === 'client' ? (
           <label className="flex items-start gap-3 text-sm text-slate-300">
             <input
