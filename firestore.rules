@@ -252,7 +252,7 @@ service cloud.firestore {
       );
 
       allow create: if isSignedIn() && (
-        isAdmin() ||
+        (isAdmin() && !request.resource.data.keys().hasAny(['responseTimer'])) ||
         // Staff and clients create only jobs whose billing is stored separately.
         (isAdminAssistant() &&
           request.resource.data.status in ['Pending', 'Assigned', 'Dispatched'] &&
@@ -285,7 +285,7 @@ service cloud.firestore {
       );
 
       allow update: if isSignedIn() && (
-        isAdmin() ||
+        (isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['responseTimer'])) ||
         (isAdminAssistant() && resource.data.status != 'Completed' &&
           resource.data.get('billingMigrated', false) == true && resource.data.get('invoiceSent', false) != true &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['scheduledFor', 'scheduledEnd', 'updatedAt', 'updatedBy']) &&
