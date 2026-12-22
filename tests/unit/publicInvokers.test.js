@@ -22,6 +22,7 @@ const ON_CALL = [
   'excludeTestRecord', // verified admin only; explicit classification and transactional counters
   'getInvoicePdf',
   'getLeadPipeline', // verified admin only
+  'getManagementOverview', // verified admin only; bounded read-only aggregate
   'lookupAssetHistory',
   'prepareInvoiceBilling', // verified admin only; freezes private bill-to snapshot
   'resendAccountVerification', // signed-in account only; bounded custom resend

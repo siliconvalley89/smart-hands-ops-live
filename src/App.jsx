@@ -71,6 +71,7 @@ const Accounts = lazy(() => import('./features/Accounts'));
 const AuditLog = lazy(() => import('./features/AuditLog'));
 const TimesheetExport = lazy(() => import('./features/TimesheetExport'));
 const LeadPipelinePanel = lazy(() => import('./features/LeadPipelinePanel'));
+const ManagementOverview = lazy(() => import('./features/ManagementOverview'));
 const ReportsPanel = lazy(() => import('./features/ReportsPanel'));
 const PartsInventory = lazy(() => import('./features/PartsInventory'));
 // Demo builds only; Vite drops this import from production bundles.
@@ -1066,6 +1067,7 @@ function App() {
   const isAssistant = profile?.role === 'adminAssistant';
   const canStaffManage = isAdmin || isAssistant;
   const staffTabs = [
+    ...(isAdmin && firebaseUser?.emailVerified === true ? [{ key: 'overview', label: 'Overview' }] : []),
     { key: 'dispatch', label: 'Dispatch' },
     { key: 'map', label: 'Map' },
     { key: 'jobs', label: 'Jobs' },
@@ -1483,6 +1485,16 @@ function App() {
         {DemoOutboxToasts && (
           <Suspense fallback={null}>
             <DemoOutboxToasts uid={firebaseUser?.uid} isAdmin={profile.role === 'admin'} />
+          </Suspense>
+        )}
+
+        {isAdmin && firebaseUser?.emailVerified === true && showStaffTab('overview') && (
+          <Suspense fallback={LazyFallback}>
+            <ManagementOverview key={firebaseUser.uid} onNavigate={tab => {
+              setStaffTab(tab);
+              if (tab === 'jobs') setShowJobsPanel(true);
+              if (tab === 'money') setShowReceivablesPanel(true);
+            }} />
           </Suspense>
         )}
 
