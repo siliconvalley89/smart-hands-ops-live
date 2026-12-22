@@ -1,4 +1,5 @@
 import JobBillingContact from './JobBillingContact';
+import ResponseTimerControl from './ResponseTimerControl';
 import { doc, updateDoc } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import { db, auth } from '../firebase';
@@ -167,7 +168,7 @@ export default function ActiveJobs({
                   <span className={`inline-flex rounded-full px-3 py-1 text-xs uppercase tracking-[0.2em] ${job.status === 'Ready for Signoff' ? 'bg-orange-500/10 text-orange-300' : 'bg-teal-500/10 text-teal-300'}`}>
                     {getJobStatusLabel(job)}
                   </span>
-                  {sla && <span className={`inline-flex rounded-full px-3 py-1 text-xs ${sla.breached ? 'bg-rose-500/10 text-rose-300' : 'bg-amber-500/10 text-amber-300'}`}>{formatSlaLabel(sla)}</span>}
+                  {sla && <span className={`inline-flex rounded-full px-3 py-1 text-xs ${sla.paused ? 'bg-slate-700 text-slate-200' : sla.breached ? 'bg-rose-500/10 text-rose-300' : 'bg-amber-500/10 text-amber-300'}`}>{formatSlaLabel(sla)}</span>}
                   <span className="font-semibold text-white">{job.client}</span>
                   {hasUnreadThread(job) && <span className="inline-flex h-2.5 w-2.5 rounded-full bg-teal-400" title="New job messages" />}
                   <span className="text-slate-300 text-sm truncate max-w-xs">{job.task}</span>
@@ -196,7 +197,7 @@ export default function ActiveJobs({
                       <span className={`inline-flex rounded-full px-3 py-1 ${job.status === 'Completed' ? 'bg-emerald-500/10 text-emerald-300' : job.status === 'Ready for Signoff' ? 'bg-orange-500/10 text-orange-300' : 'bg-teal-500/10 text-teal-300'}`}>
                         {getJobStatusLabel(job)}
                       </span>
-                      {sla && <span className={`inline-flex rounded-full px-3 py-1 text-xs ${sla.breached ? 'bg-rose-500/10 text-rose-300' : 'bg-amber-500/10 text-amber-300'}`}>{formatSlaLabel(sla)}</span>}
+                      {sla && <span className={`inline-flex rounded-full px-3 py-1 text-xs ${sla.paused ? 'bg-slate-700 text-slate-200' : sla.breached ? 'bg-rose-500/10 text-rose-300' : 'bg-amber-500/10 text-amber-300'}`}>{formatSlaLabel(sla)}</span>}
                       {profile.role === 'admin' && (
                         <button
                           type="button"
@@ -262,6 +263,8 @@ export default function ActiveJobs({
                     <div className="text-slate-200 text-sm">{formatDate(job.createdAt)}</div>
                   </div>
                 </div>
+
+                {profile.role === 'admin' && sla && !job.isTestData && !job.invoiceSent && <ResponseTimerControl job={job} sla={sla} />}
 
                 <div className="mt-6">
                   <JobMessages job={job} profile={profile} readAtMs={messageReads.readAtByJob[job.id]} clientReadAtMs={messageReads.clientReadAtByJob[job.id]} />
