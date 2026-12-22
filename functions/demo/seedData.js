@@ -140,7 +140,7 @@ function buildJobs(nowMs) {
 
     // Assigned / dispatched / en route / on site.
     job({ id: 'demo-job-03', nowMs, clientKey: 'example', requestedBy: 'clientTeamMember', status: 'Assigned', techKey: 'riley', task: 'Replace failed PSU on storage array', serialNumber: SHARED_SERIAL, createdOffset: -1 * DAY, scheduledOffset: 1 * DAY }),
-    job({ id: 'demo-job-14', nowMs, clientKey: 'sample', status: 'Assigned', techKey: 'drew', task: 'Install structured cabling for new cage row D', details: 'From accepted quote demo-quote-03.', createdOffset: -3 * DAY, scheduledOffset: 2 * DAY + 3 * HOUR, durationHours: 6, extra: { quoteId: 'demo-quote-03' } }),
+    job({ id: 'demo-job-14', nowMs, clientKey: 'sample', status: 'Assigned', techKey: 'drew', task: 'Install structured cabling for new cage row D', details: 'From accepted quote demo-quote-03.', createdOffset: -3 * DAY, scheduledOffset: 2 * DAY + 3 * HOUR, durationHours: 6, extra: { source: 'quote', quoteId: 'demo-quote-03' } }),
     job({ id: 'demo-job-15', nowMs, clientKey: 'placeholder', status: 'Assigned', techKey: 'morgan', task: 'Firmware audit on 12 switches', serialNumber: SECOND_SERIAL, createdOffset: -2 * DAY, scheduledOffset: 5 * DAY, durationHours: 3 }),
     job({ id: 'demo-job-04', nowMs, clientKey: 'placeholder', status: 'Dispatched', techKey: 'morgan', task: 'Rack and stack 4 GPU servers', details: 'Two-person lift required. Rails in box 3.', createdOffset: -2 * DAY, scheduledOffset: 3 * HOUR, durationHours: 4 }),
     job({ id: 'demo-job-16', nowMs, clientKey: 'sample', status: 'Dispatched', techKey: 'drew', task: 'Swap failed drive in backup appliance', createdOffset: -1 * DAY, scheduledOffset: 6 * HOUR }),
@@ -270,7 +270,7 @@ function buildQuotes(nowMs) {
       task: 'Add a second top-of-rack switch for redundancy', details: 'Includes cabling and failover test.', status: 'Sent',
       lines: [{ description: 'SFP+ 10G SR optic', qty: 8, unitPrice: 45 }, { description: 'C13 to C14 power cord, 2 m', qty: 2, unitPrice: 12 }],
       serviceFee: 700, serviceFeeDescription: 'Install and failover test (flat)',
-      validUntil: at(nowMs, 20 * DAY), createdAt: at(nowMs, -2 * DAY), sentAt: at(nowMs, -1 * DAY), updatedAt: at(nowMs, -1 * DAY),
+      validUntil: at(nowMs, 20 * DAY), createdAt: at(nowMs, -5 * DAY), sentAt: at(nowMs, -4 * DAY), updatedAt: at(nowMs, -4 * DAY),
       createdBy: PERSONAS.admin.email, updatedBy: PERSONAS.admin.email,
     }) },
     { id: 'demo-quote-03', data: base('sample', {
