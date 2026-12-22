@@ -209,6 +209,8 @@ function App() {
   const [editingJobId, setEditingJobId] = useState(null);
   const [jobEdits, setJobEdits] = useState({});
   const [verifyMessage, setVerifyMessage] = useState('');
+  const [verifySending, setVerifySending] = useState(false);
+  const [showNativeVerification, setShowNativeVerification] = useState(false);
 
   const { jobs, loading, jobBilling, jobPayments, jobConsumables, detailsReady, completedJobsData, completedLoading, completedTotal } = useJobs({ profile, firebaseUser, showCompletedJobsPanel, completedLimit, expandedJobIds, setAppError });
   const COMPLETED_PAGE_SIZE = 25;
@@ -268,8 +270,8 @@ function App() {
       await sendPasswordResetEmail(auth, resetEmail.trim());
       setResetSent(true);
     } catch (error) {
-      console.error('Password reset failed', error);
-      setResetError('Could not send reset email. Check the address and try again.');
+      if (error.code === 'auth/user-not-found') setResetSent(true);
+      else setResetError('Could not send reset email. Please try again later.');
     }
   };
 
@@ -1198,7 +1200,7 @@ function App() {
                 />
                 {resetError && <div className="text-red-300 text-sm">{resetError}</div>}
                 {resetSent
-                  ? <div className="rounded-2xl bg-emerald-900/50 p-3 text-emerald-200 text-sm">Reset link sent — check your inbox.</div>
+                  ? <div className="rounded-2xl bg-emerald-900/50 p-3 text-emerald-200 text-sm">If an account exists for this address, check your inbox for the reset link.</div>
                   : <button onClick={sendReset} className="w-full rounded-2xl bg-teal-600 px-4 py-2 text-white text-sm font-semibold hover:bg-teal-500 transition">Send reset link</button>
                 }
               </div>
@@ -1237,19 +1239,45 @@ function App() {
               I've verified, continue
             </button>
             <button
+              disabled={verifySending}
               onClick={async () => {
+                if (verifySending) return;
+                setVerifySending(true);
+                setShowNativeVerification(false);
+                try {
+                  const result = await httpsCallable(functions, 'resendAccountVerification')({});
+                  if (result.data?.status === 'native') await sendEmailVerification(firebaseUser);
+                  else if (result.data?.status === 'alreadyVerified') {
+                    await firebaseUser.reload();
+                    await firebaseUser.getIdToken(true);
+                    if (firebaseUser.emailVerified) { window.location.reload(); return; }
+                    throw new Error('Verification not refreshed.');
+                  } else if (result.data?.status !== 'sent') throw new Error('Unexpected response.');
+                  setVerifyMessage('Verification email sent. Check your inbox.');
+                } catch {
+                  setVerifyMessage('Unable to confirm delivery. Check your inbox before requesting another email.');
+                  if (!DemoAccessGate) setShowNativeVerification(true);
+                } finally { setVerifySending(false); }
+              }}
+              className="rounded-2xl border border-slate-600 bg-slate-800 px-4 py-3 text-white font-semibold hover:bg-slate-500 transition disabled:opacity-50"
+            >
+              {verifySending ? 'Sending…' : 'Resend verification email'}
+            </button>
+            {showNativeVerification && (
+              <button type="button" disabled={verifySending} onClick={async () => {
+                if (verifySending) return;
+                setVerifySending(true);
                 try {
                   await sendEmailVerification(firebaseUser);
-                  setVerifyMessage('Verification email sent.');
-                } catch (error) {
-                  console.error('Resend verification failed', error);
-                  setVerifyMessage('Please wait a few minutes before requesting another email.');
-                }
-              }}
-              className="rounded-2xl border border-slate-600 bg-slate-800 px-4 py-3 text-slate-200 font-semibold hover:bg-slate-700 transition"
-            >
-              Resend verification email
-            </button>
+                  setShowNativeVerification(false);
+                  setVerifyMessage('Verification email sent. Check your inbox.');
+                } catch {
+                  setVerifyMessage('Unable to send the standard email. Please try again later.');
+                } finally { setVerifySending(false); }
+              }} className="rounded-2xl border border-slate-600 px-4 py-3 text-sm disabled:opacity-50">
+                Use standard verification email
+              </button>
+            )}
             <button onClick={logout} className="text-slate-400 text-sm hover:text-slate-200">
               Sign out
             </button>
