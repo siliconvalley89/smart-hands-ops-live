@@ -16,6 +16,7 @@ const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheck
 const { validateWebsiteIntake, canonicalIntake, consentRecord, requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery } = require('./websiteIntake');
 const { normalizeEmail } = require('./emails');
 const { authTemplateId, canRequestVerification, nextVerificationWindow, verificationParams } = require('./authEmails');
+const { operationalTemplates } = require('./operationalEmails');
 const { parseCompany, canApprove, ownsRecord, findOrCreateCompany, companyFields, syncRecordCompany, syncClientRecords } = require('./companies');
 const { REVERT_FIELDS, getTargetWindowMs, hasTechConflict, needsConflictCheck, toMillisValue } = require('./schedule');
 const { FIELD_ROLES, parseStaffAccount } = require('./accounts');
@@ -236,6 +237,13 @@ async function configuredAuthTemplate() {
   if (!isLive()) return '';
   const snap = await getFirestore().doc('systemMetadata/authEmailBranding').get().catch(() => null);
   return authTemplateId(snap?.get('verificationTemplateId'));
+}
+
+// Non-secret, server-managed template selection. No configuration means no behavior change.
+async function configuredOperationalTemplates(db, fallback) {
+  if (!isLive()) return operationalTemplates(null, fallback);
+  const snap = await db.doc('systemMetadata/operationalEmailBranding').get().catch(() => null);
+  return operationalTemplates(snap?.data(), fallback);
 }
 
 // Sends a status-change email to the client via EmailJS REST API.
@@ -846,7 +854,8 @@ exports.sendPaymentReminders = onSchedule(
     const db = getFirestore();
     const now = Date.now();
     const serviceId = emailjsServiceId.value().trim();
-    const templateId = emailjsTemplateId.value().trim();
+    const { billing } = await configuredOperationalTemplates(db, emailjsTemplateId.value().trim());
+    const templateId = billing;
     const publicKey = emailjsPublicKey.value().trim();
     const privateKey = emailjsPrivateKey.value().trim();
 
@@ -1879,15 +1888,16 @@ exports.emailWebsiteIntake = onDocumentCreated({
     return true;
   });
   if (!reserved) return;
-  const send = (email, name, status, message) => sendEmailJs(
-    emailjsServiceId.value().trim(), emailjsTemplateId.value().trim(),
+  const templates = await configuredOperationalTemplates(db, emailjsTemplateId.value().trim());
+  const send = (channel, email, name, status, message) => sendEmailJs(
+    emailjsServiceId.value().trim(), templates[channel],
     emailjsPublicKey.value().trim(), emailjsPrivateKey.value().trim(),
     { to_email: email, to_name: name, job_status: status, job_task: 'Website service request',
       job_location: 'Pending review', tech_name: 'Not assigned', status_message: message, job_id: jobId }
   );
   const outcomes = await Promise.allSettled([
-    send(job.clientEmail, 'Customer', 'Request received', 'We received your request. Availability, pricing and dispatch are subject to review and confirmation.'),
-    send('info@siliconvalleysmarthands.com', 'SVSH management', 'New website request', 'A new public request is pending review in SV Smart Aide. Open the app to review the details.'),
+    send('customer', job.clientEmail, 'Customer', 'Request received', 'We received your request. Availability, pricing and dispatch are subject to review and confirmation.'),
+    send('management', 'info@siliconvalleysmarthands.com', 'SVSH management', 'New website request', 'A new public request is pending review in SV Smart Aide. Open the app to review the details.'),
   ]);
   await marker.update({ customerEmail: outcomes[0].status, ownerEmail: outcomes[1].status, completedAt: FieldValue.serverTimestamp() });
   if (outcomes.some((outcome) => outcome.status === 'rejected')) console.error('Website intake email delivery failed', jobId);
@@ -1960,6 +1970,7 @@ exports.resolveWebsiteIntake = onCall(async (request) => {
 // are exposed for management review rather than risking duplicate messages.
 async function processWebsiteIntakeDelivery(ref) {
   const db = getFirestore();
+  const templates = await configuredOperationalTemplates(db, emailjsTemplateId.value().trim());
   await Promise.allSettled(DELIVERY_CHANNELS.map(async (channel) => {
     const token = crypto.randomUUID();
     const claimed = await db.runTransaction(async (tx) => {
@@ -1978,7 +1989,7 @@ async function processWebsiteIntakeDelivery(ref) {
     let outcome = 'sent';
     try {
       await sendEmailJs(
-        emailjsServiceId.value().trim(), emailjsTemplateId.value().trim(),
+        emailjsServiceId.value().trim(), templates[customer ? 'customer' : 'management'],
         emailjsPublicKey.value().trim(), emailjsPrivateKey.value().trim(), {
           to_email: customer ? claimed.email : 'info@siliconvalleysmarthands.com',
           to_name: customer ? 'Customer' : 'SVSH management',
