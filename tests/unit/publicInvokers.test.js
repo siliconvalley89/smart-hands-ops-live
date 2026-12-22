@@ -29,6 +29,7 @@ const ON_CALL = [
   'resetDemoData', // demo project only: admin role
   'resolveWebsiteIntake', // verified admin only: explicitly reviewed contact association
   'reviewLeadFollowup', // verified admin only; no automated sends
+  'reviewWebsiteIntakeDelivery', // verified admin only; transactional, bounded retry or review-only closure
   'setClientCompany', // admin role
   'setCompanyContacts', // verified admin only; explicitly confirmed contacts
   'setInvoiceDeliveryContact', // verified admin only; audited delivery-only change

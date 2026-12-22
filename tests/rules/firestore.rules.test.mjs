@@ -1320,6 +1320,7 @@ describe('website intake is private to management', () => {
       await assertSucceeds(getDocs(collection(staff, 'websiteIntakes')));
       await assertSucceeds(getDoc(doc(staff, 'websiteIntakeStats/summary')));
       await assertFails(updateDoc(doc(staff, 'websiteIntakes/test'), { status: 'Approved' }));
+      await assertFails(updateDoc(doc(staff, 'websiteIntakes/test'), { 'delivery.customer.state': 'retry', deliveryDueAt: 123 }));
     }
     for (const user of [as.client(), as.manager(), as.tech(), as.anon()]) {
       await assertFails(getDoc(doc(user, 'websiteIntakes/test')));
