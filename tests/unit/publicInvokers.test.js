@@ -21,12 +21,14 @@ const ON_CALL = [
   'demoSignIn', // demo project only: shared access code + per-IP lockout
   'excludeTestRecord', // verified admin only; explicit classification and transactional counters
   'getInvoicePdf',
+  'getLeadPipeline', // verified admin only
   'lookupAssetHistory',
   'prepareInvoiceBilling', // verified admin only; freezes private bill-to snapshot
   'resendAccountVerification', // signed-in account only; bounded custom resend
   'resendInvoiceEmail',
   'resetDemoData', // demo project only: admin role
   'resolveWebsiteIntake', // verified admin only: explicitly reviewed contact association
+  'reviewLeadFollowup', // verified admin only; no automated sends
   'setClientCompany', // admin role
   'setCompanyContacts', // verified admin only; explicitly confirmed contacts
   'setInvoiceDeliveryContact', // verified admin only; audited delivery-only change

@@ -1368,3 +1368,20 @@ describe('private company billing contact separation', () => {
     await assertSucceeds(getDoc(doc(as.admin(), 'jobBilling/legacy-delivery')));
   });
 });
+
+describe('lead follow-up state is server-only', () => {
+  it('denies direct reads and writes for all roles, including admins', async () => {
+    const paths = ['leadFollowups/intake_fictional', 'leadPipelineDaily/latest'];
+    await testEnv.withSecurityRulesDisabled(async context => {
+      for (const path of paths) await setDoc(doc(context.firestore(), path), { revision: 1 });
+    });
+    for (const ctx of [as.admin(), as.assistant(), as.manager(), as.member(), as.tech(), as.anon()]) {
+      for (const path of paths) {
+        await assertFails(getDoc(doc(ctx, path)));
+        await assertFails(updateDoc(doc(ctx, path), { revision: 2 }));
+        await assertFails(deleteDoc(doc(ctx, path)));
+      }
+      await assertFails(setDoc(doc(ctx, 'leadFollowups/forged'), { revision: 1 }));
+    }
+  });
+});

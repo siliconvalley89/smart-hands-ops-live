@@ -490,7 +490,7 @@ service cloud.firestore {
         request.resource.data.createdBy == request.auth.token.email &&
         request.resource.data.updatedBy == request.auth.token.email &&
         isValidQuote(request.resource.data);
-      allow update: if (isAdmin() || isAdminAssistant()) && (
+      allow update: if (isAdmin() || isAdminAssistant()) && resource.data.get('isTestData', false) != true && (
         // Drafts are edited freely, then sent to the client
         (resource.data.status == 'Draft' &&
           request.resource.data.status in ['Draft', 'Sent'] &&
@@ -504,7 +504,7 @@ service cloud.firestore {
           request.resource.data.updatedBy == request.auth.token.email)
       );
       // Accepted quotes stay on record because they link to a job
-      allow delete: if isAdmin() && resource.data.status != 'Accepted';
+      allow delete: if isAdmin() && resource.data.status != 'Accepted' && resource.data.get('isTestData', false) != true;
     }
 
     match /{path=**}/consumables/{itemId} {
@@ -624,6 +624,15 @@ service cloud.firestore {
     match /demoOutbox/{entryId} {
       allow read: if isAdmin() || (isSignedIn() && request.auth.uid in resource.data.recipientUids);
       allow write: if false;
+    }
+
+    // Lead drafts and scans are server-managed. Even administrators access
+    // them through verified-admin callables rather than direct Firestore reads.
+    match /leadFollowups/{documentId} {
+      allow read, write: if false;
+    }
+    match /leadPipelineDaily/{documentId} {
+      allow read, write: if false;
     }
 
     match /systemMetadata/{documentId} {

@@ -19,7 +19,8 @@ const MEDIA_DIR = path.join(__dirname, 'media');
 const WIPE_COLLECTIONS = Object.freeze([
   'jobs', 'jobBilling', 'invoiceBilling', 'parts', 'stockEvents', 'quotes', 'maintenanceContracts',
   'rescheduleRequests', 'reviews', 'smsConsents', 'auditLog', 'demoOutbox', 'badges', 'technicians',
-  'websiteIntakeLimits', 'companies',
+  'websiteIntakeLimits', 'websiteIntakes', 'websiteIntakeBilling', 'websiteIntakeStats',
+  'companies', 'leadFollowups', 'leadPipelineDaily',
 ]);
 
 // Independent batches, committed in parallel.
@@ -141,13 +142,27 @@ async function uploadSeedInvoices(bucket, data) {
   return invoices.length;
 }
 
-async function writeSeed(db, data) {
+async function writeSeed(db, data, nowMs) {
   const writes = [];
   const add = (ref, docData) => writes.push([ref, docData]);
   for (const user of data.users) add(db.collection('users').doc(user.uid), user.data);
   for (const tech of data.technicians) add(db.collection('technicians').doc(tech.uid), tech.data);
   for (const part of data.parts) add(db.collection('parts').doc(part.id), part.data);
   add(db.doc('invoiceBilling/invoice_details'), data.invoiceBilling);
+  // Demo-only lead cohort: two genuine fictional leads and one explicitly
+  // excluded QA request. No real mailbox or production intake is involved.
+  const demoLead = (id, age, extras) => add(db.collection('websiteIntakes').doc(id), {
+    fullName: 'Fictional demo contact', companyName: 'Example Demo Company',
+    email: 'demo-lead@example.invalid', phone: '', serviceType: 'Remote Hands',
+    location: 'Fictional demo data center', scopeOfWork: 'Fictional request for the lead approval demonstration.',
+    urgencyLevel: 'Normal', status: 'Pending review',
+    createdAt: new Date(nowMs - age * 86400000), ...extras,
+  });
+  demoLead('DemoLeadRequest00001', 2, {});
+  demoLead('DemoLeadRequest00002', 4, { email: 'demo-quote-contact@example.invalid', serviceType: 'Rack & Stack' });
+  demoLead('DemoLeadRequest00003', 3, { status: 'Excluded test', isTestData: true });
+  add(db.doc('websiteIntakeStats/summary'), { received: 2, approved: 0, declined: 0 });
+
   for (const [collection, docs] of [['companies', data.companies], ['quotes', data.quotes], ['maintenanceContracts', data.maintenanceContracts], ['rescheduleRequests', data.rescheduleRequests], ['reviews', data.reviews]]) {
     for (const entry of docs) add(db.collection(collection).doc(entry.id), entry.data);
   }
@@ -180,7 +195,7 @@ async function resetDemoData({ db, auth, bucket, projectId, nowMs = Date.now(), 
       syncAuthUsers(auth),
       bucket.deleteFiles({ force: true }).then(() => Promise.all([uploadSeedMedia(bucket, data.jobs), uploadSeedInvoices(bucket, data)])),
     ]);
-    const { documents, batches } = await writeSeed(db, data);
+    const { documents, batches } = await writeSeed(db, data, nowMs);
     await db.doc(RESET_DOC).set({ inProgress: false, finishedAt: FieldValue.serverTimestamp(), lastResetAt: FieldValue.serverTimestamp(), lastError: null }, { merge: true });
     const counts = {
       jobs: data.jobs.length,
