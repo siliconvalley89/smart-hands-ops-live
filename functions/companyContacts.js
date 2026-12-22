@@ -25,6 +25,12 @@ function parseBillingContact(input) {
     !/[\r\n]/.test(billingName + billingContactName) && billingAddress.split(/\r?\n/).length <= 8
     ? { billingEmail, billingName, billingContactName, billingAddress } : null;
 }
+function parseDeliveryContact(input) {
+  const billingEmail = validEmail(input?.billingEmail);
+  const billingContactName = text(input?.billingContactName, 120);
+  return billingEmail && billingContactName && !/[\r\n]/.test(billingContactName)
+    ? { billingEmail, billingContactName } : null;
+}
 function parseContactProfile(input) {
   if (!input || !Array.isArray(input.operationalEmails) || input.operationalEmails.length > 10) return null;
   const operationalEmails = [...new Set(input.operationalEmails.map(validEmail))];
@@ -84,6 +90,17 @@ function effectiveBillingContext(context, billing) {
   const parsed = parseBillingContact(override);
   return parsed ? { ...context, profile: { ...context.profile, ...parsed }, override: true } : { ...context, blocked: true };
 }
+// Already-issued invoices may need a different AP recipient. This override is
+// delivery-only: never use it to prepare or change the immutable bill-to snapshot.
+function effectiveDeliveryContext(context, billing) {
+  const effective = effectiveBillingContext(context, billing);
+  const delivery = billing?.billingDeliveryOverride;
+  if (!delivery) return effective;
+  if (effective.blocked || !invoiceIdentityMatches(billing?.billingSnapshot, context) ||
+      !invoiceIdentityMatches(delivery, context) || delivery.verified !== true) return { ...effective, blocked: true };
+  const parsed = parseDeliveryContact(delivery);
+  return parsed ? { ...effective, profile: { ...effective.profile, ...parsed } } : { ...effective, blocked: true };
+}
 function snapshotForInvoice(context, job, options) {
   const email = notificationRecipients(context, 'billing', options)[0];
   if (!email) return null;
@@ -100,4 +117,4 @@ function snapshotForInvoice(context, job, options) {
   };
 }
 
-module.exports = { validEmail, parseBillingContact, parseContactProfile, readContactContext, notificationRecipients, invoiceIdentityMatches, effectiveBillingContext, snapshotForInvoice };
+module.exports = { validEmail, parseBillingContact, parseDeliveryContact, parseContactProfile, readContactContext, notificationRecipients, invoiceIdentityMatches, effectiveBillingContext, effectiveDeliveryContext, snapshotForInvoice };

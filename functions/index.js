@@ -15,7 +15,7 @@ const Stripe = require('stripe');
 const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession, demoPaymentRecord } = require('./stripe');
 const { validateWebsiteIntake, canonicalIntake, splitIntakeBilling, consentRecord, requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery } = require('./websiteIntake');
 const { normalizeEmail } = require('./emails');
-const { parseBillingContact, parseContactProfile, readContactContext, notificationRecipients, invoiceIdentityMatches, effectiveBillingContext, snapshotForInvoice } = require('./companyContacts');
+const { parseBillingContact, parseDeliveryContact, parseContactProfile, readContactContext, notificationRecipients, invoiceIdentityMatches, effectiveBillingContext, effectiveDeliveryContext, snapshotForInvoice } = require('./companyContacts');
 const { authTemplateId, canRequestVerification, nextVerificationWindow, verificationParams } = require('./authEmails');
 const { operationalTemplates } = require('./operationalEmails');
 const { parseCompany, canApprove, ownsRecord, findOrCreateCompany, companyFields, syncRecordCompany, syncClientRecords } = require('./companies');
@@ -852,7 +852,7 @@ async function reserveReminder(db, jobRef, now) {
 
     const { billing, balance } = await getInvoiceBalance(jobRef.id, tx);
     if (!Number.isFinite(balance) || balance <= 0) return null;
-    const context = effectiveBillingContext(await readContactContext(db, job, tx), billing);
+    const context = effectiveDeliveryContext(await readContactContext(db, job, tx), billing);
     const billingEmail = invoiceIdentityMatches(billing.billingSnapshot, context)
       ? notificationRecipients(context, 'billing', { allowLegacyCompany: !isLive() })[0] : '';
     const item = { jobId: jobRef.id, job, balance, daysOverdue, billingEmail,
@@ -977,7 +977,7 @@ async function sendInvoiceEmail(jobId, job) {
     job = current;
     const { billing, balance } = await getInvoiceBalance(jobId);
     if (job.isTestData === true) throw new Error('Test data: invoice delivery disabled.');
-    const context = effectiveBillingContext(await readContactContext(db, job), billing);
+    const context = effectiveDeliveryContext(await readContactContext(db, job), billing);
     const recipient = invoiceIdentityMatches(billing.billingSnapshot, context)
       ? notificationRecipients(context, 'billing', { allowLegacyCompany: !isLive() })[0] : '';
     if (!recipient) throw new Error('No verified billing contact for this invoice. Review company contacts.');
@@ -1097,6 +1097,46 @@ exports.setJobBillingContact = onCall(async request => {
       verified: true, verifiedBy: request.auth.token.email, verifiedAt: FieldValue.serverTimestamp() } : null;
     tx.set(billingRef, { billingOverride: next, billingOverrideRevision: revision + 1 }, { merge: true });
     tx.create(audit, { entityType: 'job', jobId, action: 'billingContactChanged',
+      actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp(), details: { previous, next } });
+    return { revision: revision + 1 };
+  });
+});
+
+// Change only the delivery mailbox on an issued invoice, including legacy jobs
+// whose client has not been onboarded. Never rewrite the bill-to PDF or snapshot.
+exports.setInvoiceDeliveryContact = onCall(async request => {
+  requireVerifiedAdmin(request);
+  const jobId = requiredDocumentId(request.data?.jobId);
+  const parsed = parseDeliveryContact(request.data?.deliveryContact);
+  if (!parsed || request.data?.confirmed !== true) {
+    throw new HttpsError('invalid-argument', 'Independently verify the invoice delivery name and email.');
+  }
+  const db = getFirestore();
+  const jobRef = db.collection('jobs').doc(jobId);
+  const billingRef = db.collection('jobBilling').doc(jobId);
+  const audit = db.collection('auditLog').doc();
+  return db.runTransaction(async tx => {
+    const [jobDoc, billingDoc] = await Promise.all([tx.get(jobRef), tx.get(billingRef)]);
+    if (!jobDoc.exists) throw new HttpsError('not-found', 'Job not found.');
+    const job = jobDoc.data();
+    if (job.isTestData === true || (!job.invoiceSent && !job.invoicePdfPath)) {
+      throw new HttpsError('failed-precondition', 'Use job billing contacts before issuing an invoice.');
+    }
+    const context = await readContactContext(db, job, tx);
+    if ((!context.companyId && !context.email) || effectiveBillingContext(context, billingDoc.data()).blocked ||
+        !invoiceIdentityMatches(billingDoc.get('billingSnapshot'), context)) {
+      throw new HttpsError('failed-precondition', 'Review the invoice ownership before changing delivery.');
+    }
+    if (billingDoc.get('paymentReminderPending')) {
+      throw new HttpsError('failed-precondition', 'A reminder delivery is pending. Review its delivery history before changing its recipient.');
+    }
+    const previous = billingDoc.get('billingDeliveryOverride') || null;
+    const revision = billingDoc.get('billingDeliveryRevision') || 0;
+    if (request.data.revision !== revision) throw new HttpsError('aborted', 'Invoice delivery contact changed. Reload and try again.');
+    const next = { ...parsed, companyId: context.companyId, clientEmail: context.email,
+      verified: true, verifiedBy: request.auth.token.email, verifiedAt: FieldValue.serverTimestamp() };
+    tx.set(billingRef, { billingDeliveryOverride: next, billingDeliveryRevision: revision + 1 }, { merge: true });
+    tx.create(audit, { entityType: 'job', jobId, action: 'invoiceDeliveryContactChanged',
       actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp(), details: { previous, next } });
     return { revision: revision + 1 };
   });
@@ -1663,7 +1703,7 @@ exports.createPaymentCheckout = onCall({ secrets: [stripeSecretKey] }, async (re
       if (action === 'expire') await stripe.checkout.sessions.expire(previous.id);
     }
 
-    const contactContext = effectiveBillingContext(await readContactContext(db, job), billing);
+    const contactContext = effectiveDeliveryContext(await readContactContext(db, job), billing);
     // Existing sessions are reused above without modification. New sessions use
     // the verified billing mailbox when configured; payer metadata stays the login.
     if (contactContext.blocked || !invoiceIdentityMatches(billing.billingSnapshot, contactContext)) {

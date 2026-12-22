@@ -1347,11 +1347,24 @@ describe('private company billing contact separation', () => {
     await assertFails(updateDoc(doc(as.manager(), 'jobBilling/private-invoice'), { billingSnapshot: { companyId: 'acme' } }));
     await assertFails(updateDoc(doc(as.admin(), 'jobBilling/private-invoice'), { billingSnapshot: { companyId: 'acme' } }));
     await assertFails(setDoc(doc(as.admin(), 'jobBilling/new'), { billingOverride: { verified: true } }));
+    await assertFails(setDoc(doc(as.admin(), 'jobBilling/new-delivery'), { billingDeliveryOverride: { verified: true } }));
+    await assertFails(updateDoc(doc(as.admin(), 'jobBilling/private-invoice'), { billingDeliveryOverride: { verified: true } }));
+    await assertFails(updateDoc(doc(as.manager(), 'jobBilling/private-invoice'), { billingDeliveryOverride: { verified: true } }));
+    await assertFails(updateDoc(doc(as.admin(), 'jobBilling/private-invoice'), { billingDeliveryRevision: 1 }));
     await assertSucceeds(updateDoc(doc(as.admin(), 'jobBilling/private-invoice'), { updatedAt: new Date() }));
   });
 
   it('a reassociated job does not grant another company access to the original snapshot', async () => {
     await testEnv.withSecurityRulesDisabled(context => updateDoc(doc(context.firestore(), 'jobs/private-invoice'), { companyId: 'globex', clientEmail: OUTSIDER }));
     await assertFails(getDoc(doc(as.outsider(), 'jobBilling/private-invoice')));
+  });
+  it('legacy delivery details cannot leak across a changed company association', async () => {
+    await testEnv.withSecurityRulesDisabled(async context => {
+      const db = context.firestore();
+      await setDoc(doc(db, 'jobs/legacy-delivery'), { clientEmail: OUTSIDER, companyId: 'globex', status: 'Completed', billingMigrated: true, invoiceSent: true });
+      await setDoc(doc(db, 'jobBilling/legacy-delivery'), { serviceFee: 100, billingDeliveryOverride: { verified: true, companyId: 'acme', billingEmail: 'ap@example.invalid' } });
+    });
+    await assertFails(getDoc(doc(as.outsider(), 'jobBilling/legacy-delivery')));
+    await assertSucceeds(getDoc(doc(as.admin(), 'jobBilling/legacy-delivery')));
   });
 });

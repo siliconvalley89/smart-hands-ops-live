@@ -1,7 +1,9 @@
 // Synthetic tests only. No Firebase project, no credentials and no outbound traffic.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseContactProfile, parseBillingContact, readContactContext, notificationRecipients, invoiceIdentityMatches, effectiveBillingContext, snapshotForInvoice } = require('./companyContacts');
+const { readFileSync } = require('node:fs');
+const vm = require('node:vm');
+const { parseContactProfile, parseBillingContact, parseDeliveryContact, readContactContext, notificationRecipients, invoiceIdentityMatches, effectiveBillingContext, effectiveDeliveryContext, snapshotForInvoice } = require('./companyContacts');
 const { validateWebsiteIntake, canonicalIntake, splitIntakeBilling } = require('./websiteIntake');
 const { checkoutSessionParams } = require('./stripe');
 
@@ -68,6 +70,68 @@ test('lookup uses company ID and account identity, not submitted company name or
   assert.deepEqual(notificationRecipients(result, 'billing'), ['ap@example.invalid']);
   assert.deepEqual(lookedUp[0], ['email', '==', 'engineer@example.invalid']);
   assert.equal((await readContactContext(db, { ...record, companyId: 'company-B' })).blocked, true);
+});
+test('legacy invoice without a client login can have verified AP delivery without changing its bill-to', () => {
+  const context = { companyId: '', email: 'ops@example.invalid' };
+  const delivery = { billingContactName: 'Accounts payable', billingEmail: 'ap@example.invalid', companyId: '', clientEmail: context.email, verified: true };
+  const record = { billingDeliveryOverride: delivery };
+  assert.deepEqual(notificationRecipients(effectiveDeliveryContext(context, record), 'billing'), ['ap@example.invalid']);
+  assert.deepEqual(notificationRecipients(effectiveBillingContext(context, record), 'billing'), ['ops@example.invalid']);
+  assert.equal(snapshotForInvoice(effectiveBillingContext(context, record), { location: 'Service site' }).billingAddress, '');
+  assert.equal(parseDeliveryContact({ ...delivery, billingEmail: 'bad' }), null);
+  assert.equal(parseDeliveryContact({ ...delivery, billingContactName: 'AP\nBcc:other' }), null);
+  for (const invalid of [{ ...delivery, verified: false }, { ...delivery, clientEmail: 'other@example.invalid' }, { ...delivery, billingEmail: 'bad' }]) {
+    assert.deepEqual(notificationRecipients(effectiveDeliveryContext(context, { billingDeliveryOverride: invalid }), 'billing'), []);
+  }
+  assert.deepEqual(notificationRecipients(effectiveDeliveryContext({ ...context, companyId: 'new-company' }, record), 'billing'), []);
+});
+test('an issued snapshot is unchanged by delivery-only override and wrong ownership fails closed', () => {
+  const context = { companyId: 'company-A', email: 'director@example.invalid', profile };
+  const snapshot = snapshotForInvoice(context, {});
+  const delivery = { billingContactName: 'New AP', billingEmail: 'new-ap@example.invalid', companyId: context.companyId, verified: true };
+  const record = { billingSnapshot: snapshot, billingDeliveryOverride: delivery };
+  const effective = effectiveDeliveryContext(context, record);
+  assert.deepEqual(notificationRecipients(effective, 'billing'), ['new-ap@example.invalid']);
+  assert.equal(snapshot.billingEmail, 'ap@example.invalid');
+  assert.equal(snapshot.billingAddress, billing.billingAddress);
+  assert.deepEqual(notificationRecipients(effectiveDeliveryContext({ ...context, companyId: 'wrong' }, record), 'billing'), []);
+  assert.deepEqual(notificationRecipients(effectiveDeliveryContext(context, { ...record, billingOverride: { verified: false } }), 'billing'), []);
+});
+test('delivery-only callable requires a verified admin, current revision, issued invoice and safe recipient', async () => {
+  const source = readFileSync(require.resolve('./index.js'), 'utf8');
+  const block = source.slice(source.indexOf('exports.setInvoiceDeliveryContact ='), source.indexOf('// Historical synthetic records'));
+  const job = { clientEmail: 'ops@example.invalid', invoiceSent: true, invoicePdfPath: 'invoices/example.pdf' };
+  const stored = { billingSnapshot: { companyId: '', clientEmail: job.clientEmail, billingName: 'Original name' }, paymentReminderStage: 3, serviceFee: 100 };
+  const writes = [];
+  const db = { collection: name => ({ doc: () => name }), runTransaction: fn => fn({
+    get: ref => ref === 'jobs' ? { exists: true, data: () => job } : { get: key => stored[key], data: () => stored },
+    set: (ref, fields, options) => { writes.push({ ref, keys: Object.keys(fields), merge: options.merge }); Object.assign(stored, fields); },
+    create: (ref, fields) => writes.push({ ref, action: fields.action }),
+  }) };
+  class HttpsError extends Error { constructor(code, message) { super(message); this.code = code; } }
+  const api = {};
+  vm.runInNewContext(block, { exports: api, onCall: fn => fn, HttpsError,
+    requireVerifiedAdmin: request => { if (request.auth?.token?.role !== 'admin' || request.auth.token.email_verified !== true) throw new HttpsError('permission-denied', 'Denied'); },
+    requiredDocumentId: value => value, parseDeliveryContact, getFirestore: () => db,
+    readContactContext: async () => ({ companyId: '', email: job.clientEmail }), effectiveBillingContext, invoiceIdentityMatches,
+    FieldValue: { serverTimestamp: () => 'test-timestamp' },
+  });
+  const auth = { token: { role: 'admin', email_verified: true, email: 'admin@example.invalid' } };
+  const data = { jobId: 'fictional-job', revision: 0, confirmed: true, deliveryContact: { billingEmail: 'ap@example.invalid', billingContactName: 'AP' } };
+  await assert.rejects(api.setInvoiceDeliveryContact({ auth: { token: { role: 'client', email_verified: true } }, data }), { code: 'permission-denied' });
+  await assert.rejects(api.setInvoiceDeliveryContact({ auth, data: { ...data, confirmed: false } }), { code: 'invalid-argument' });
+  stored.paymentReminderPending = { stage: 3 };
+  await assert.rejects(api.setInvoiceDeliveryContact({ auth, data }), { code: 'failed-precondition' });
+  delete stored.paymentReminderPending;
+  await api.setInvoiceDeliveryContact({ auth, data });
+  assert.deepEqual(writes[0].keys, ['billingDeliveryOverride', 'billingDeliveryRevision']);
+  assert.equal(writes[0].merge, true);
+  assert.equal(writes[1].action, 'invoiceDeliveryContactChanged');
+  assert.equal(stored.billingSnapshot.billingName, 'Original name');
+  assert.equal(stored.paymentReminderStage, 3);
+  assert.equal(stored.serviceFee, 100);
+  await assert.rejects(api.setInvoiceDeliveryContact({ auth, data }), { code: 'aborted' });
+  assert.equal(writes.length, 2);
 });
 test('public intake keeps optional billing suggestion private and leaves cached v2 fingerprints stable', () => {
   const base = { fullName: 'Engineer', email: 'engineer@example.invalid', phone: '4085550100', serviceType: 'Repair' };
