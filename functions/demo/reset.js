@@ -158,9 +158,17 @@ async function writeSeed(db, data, nowMs) {
     urgencyLevel: 'Normal', status: 'Pending review',
     createdAt: new Date(nowMs - age * 86400000), ...extras,
   });
-  demoLead('DemoLeadRequest00001', 2, {});
-  demoLead('DemoLeadRequest00002', 4, { email: 'demo-quote-contact@example.invalid', serviceType: 'Rack & Stack' });
-  demoLead('DemoLeadRequest00003', 3, { status: 'Excluded test', isTestData: true });
+  demoLead('DemoLeadRequest00001', 2, { delivery: {
+    customer: { state: 'failed', attempts: 3, failureReason: 'rateLimit', dueAt: null, revision: 6 },
+    management: { state: 'sent', attempts: 1, dueAt: null, revision: 2 },
+  }, deliveryDueAt: null });
+  demoLead('DemoLeadRequest00002', 4, { email: 'demo-quote-contact@example.invalid', serviceType: 'Rack & Stack', delivery: {
+    customer: { state: 'unknown', attempts: 1, failureReason: 'unknown', dueAt: null, revision: 2 },
+    management: { state: 'sent', attempts: 1, dueAt: null, revision: 2 },
+  }, deliveryDueAt: null });
+  demoLead('DemoLeadRequest00003', 3, { status: 'Excluded test', isTestData: true, delivery: {
+    customer: { state: 'failed', attempts: 3, failureReason: 'rateLimit', dueAt: null, revision: 6 },
+  }, deliveryDueAt: null });
   add(db.doc('websiteIntakeStats/summary'), { received: 2, approved: 0, declined: 0 });
 
   for (const [collection, docs] of [['companies', data.companies], ['quotes', data.quotes], ['maintenanceContracts', data.maintenanceContracts], ['rescheduleRequests', data.rescheduleRequests], ['reviews', data.reviews]]) {
