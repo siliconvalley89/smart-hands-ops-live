@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
 const { reminderStageFor } = require('./reminders');
-const { notificationRecipients, invoiceIdentityMatches, effectiveBillingContext } = require('./companyContacts');
+const { notificationRecipients, invoiceIdentityMatches, effectiveDeliveryContext } = require('./companyContacts');
 const source = readFileSync(require.resolve('./index.js'), 'utf8');
 const block = source.slice(source.indexOf('const DAY_MS ='), source.indexOf('// Emails a link to the job'));
 const now = Date.parse('2026-12-16T09:15:00-08:00');
@@ -48,7 +48,7 @@ function fixture(days, options = {}) {
   const api = {};
   vm.runInNewContext(block, {
     exports: api, reminderStageFor, getFirestore: () => db, onSchedule: (_, fn) => fn,
-    notificationRecipients, invoiceIdentityMatches, effectiveBillingContext,
+    notificationRecipients, invoiceIdentityMatches, effectiveDeliveryContext,
     isLive: () => true,
     configuredOperationalTemplates: async () => ({ billing: 'billing-template' }),
     readContactContext: async (_db, record) => ({ email: record.clientEmail?.trim(), companyId: record.companyId || '', profile: options.profile }),
@@ -156,6 +156,24 @@ test('explicitly marked test invoice never sends a reminder or affects digest', 
 });
 test('company mismatch on prior invoice snapshot blocks reminder', async () => {
   const f = fixture(24, { job: { companyId: 'other' }, billing: { billingSnapshot: { companyId: 'original' } }, profile: splitProfile });
+  await f.run();
+  assert.equal(f.clients().length, 0);
+  assert.ok(f.sent[0].status_message.includes('billing contact needs review'));
+});
+test('legacy issued invoice routes only to verified delivery address and preserves reminder history', async () => {
+  const delivery = { companyId: '', clientEmail: 'client@example.invalid', billingContactName: 'Accounts payable', billingEmail: 'ap@example.invalid', verified: true };
+  const f = fixture(24, { billing: { billingDeliveryOverride: delivery, paymentReminderStage: 1 } });
+  await f.run();
+  assert.equal(f.clients().length, 1);
+  assert.equal(f.clients()[0].to_email, delivery.billingEmail);
+  assert.equal(f.billing.paymentReminderStage, 3);
+  assert.equal(f.billing.billingSnapshot, undefined);
+  const alreadySent = fixture(27, { billing: { billingDeliveryOverride: delivery, paymentReminderStage: 3 } });
+  await alreadySent.run();
+  assert.equal(alreadySent.clients().length, 0);
+});
+test('legacy delivery override fails closed if the record is reassociated', async () => {
+  const f = fixture(24, { job: { companyId: 'new-company' }, profile: splitProfile, billing: { billingDeliveryOverride: { companyId: '', clientEmail: 'client@example.invalid', billingContactName: 'AP', billingEmail: 'ap@example.invalid', verified: true } } });
   await f.run();
   assert.equal(f.clients().length, 0);
   assert.ok(f.sent[0].status_message.includes('billing contact needs review'));

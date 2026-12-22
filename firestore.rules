@@ -524,14 +524,17 @@ service cloud.firestore {
               (clientCompany() != '' || resource.data.billingSnapshot.clientEmail == request.auth.token.email))) &&
           (resource.data.get('billingOverride', null) == null ||
             (resource.data.billingOverride.companyId == clientCompany() &&
-              (clientCompany() != '' || resource.data.billingOverride.clientEmail == request.auth.token.email)))
+              (clientCompany() != '' || resource.data.billingOverride.clientEmail == request.auth.token.email))) &&
+          (resource.data.get('billingDeliveryOverride', null) == null ||
+            (resource.data.billingDeliveryOverride.companyId == clientCompany() &&
+              (clientCompany() != '' || resource.data.billingDeliveryOverride.clientEmail == request.auth.token.email)))
         ))
       );
       // Clients may never change the bill-to snapshot. Even direct administrator
       // writes must leave server-authored snapshots untouched.
-      allow create: if isAdmin() && !request.resource.data.keys().hasAny(['billingSnapshot', 'billingSnapshotAt', 'billingOverride', 'billingOverrideRevision']);
+      allow create: if isAdmin() && !request.resource.data.keys().hasAny(['billingSnapshot', 'billingSnapshotAt', 'billingOverride', 'billingOverrideRevision', 'billingDeliveryOverride', 'billingDeliveryRevision']);
       allow update: if isAdmin() &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['billingSnapshot', 'billingSnapshotAt', 'billingOverride', 'billingOverrideRevision']);
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['billingSnapshot', 'billingSnapshotAt', 'billingOverride', 'billingOverrideRevision', 'billingDeliveryOverride', 'billingDeliveryRevision']);
       allow delete: if isAdmin();
     }
 

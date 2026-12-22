@@ -29,6 +29,7 @@ const ON_CALL = [
   'resolveWebsiteIntake', // verified admin only: explicitly reviewed contact association
   'setClientCompany', // admin role
   'setCompanyContacts', // verified admin only; explicitly confirmed contacts
+  'setInvoiceDeliveryContact', // verified admin only; audited delivery-only change
   'setJobBillingContact', // verified admin only; audited pre-invoice override
   'updateActiveJobClient', // admin role, validated client/company pair
 ];
