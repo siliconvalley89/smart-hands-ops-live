@@ -44,6 +44,7 @@ import ClientQuotes from './features/ClientQuotes';
 import PaymentReturnBanner from './features/PaymentReturnBanner';
 import CompletedJobs from './features/CompletedJobs';
 import RequestForm from './features/RequestForm';
+import WebsiteIntakePanel from './features/WebsiteIntakePanel';
 import TodayJobs from './features/TodayJobs';
 import RescheduleRequests from './features/RescheduleRequests';
 import { isFieldRole, roleLabel } from './lib/roles';
@@ -1070,6 +1071,7 @@ function App() {
     { key: 'dispatch', label: 'Dispatch' },
     { key: 'map', label: 'Map' },
     { key: 'jobs', label: 'Jobs' },
+    { key: 'intake', label: 'Incoming requests' },
     { key: 'quotes', label: 'Quotes' },
     ...(isAdmin ? [{ key: 'contracts', label: 'Contracts' }, { key: 'money', label: 'Money' }, { key: 'reviews', label: 'Reviews' }] : []),
     { key: 'team', label: 'Team & tools' },
@@ -1459,6 +1461,8 @@ function App() {
             <DemoOutboxToasts uid={firebaseUser?.uid} isAdmin={profile.role === 'admin'} />
           </Suspense>
         )}
+
+        {canStaffManage && showStaffTab('intake') && <WebsiteIntakePanel isAdmin={isAdmin} />}
 
         {(canStaffManage || profile.role === 'client') && showStaffTab('jobs') && (
           <RequestForm

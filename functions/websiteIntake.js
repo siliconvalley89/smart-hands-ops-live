@@ -7,6 +7,9 @@ const FIELD_MAX_LENGTH = {
   phone: 40,
   urgencyLevel: 40,
   preferredStartDate: 40,
+  preferredStartTime: 5,
+  preferredEndTime: 5,
+  preferredTimeZone: 64,
   scopeOfWork: 2000,
   submissionId: 36,
 };
@@ -35,6 +38,12 @@ function validateWebsiteIntake(body = {}) {
   if (!EMAIL_PATTERN.test(body.email.trim())) return 'Invalid email address';
   if (body.phone.replace(/\D/g, '').length < 7) return 'Invalid phone number';
   if (body.preferredStartDate && !validDate(body.preferredStartDate)) return 'Invalid preferredStartDate';
+  const hasTime = Boolean(body.preferredStartTime || body.preferredEndTime);
+  const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+  if (hasTime && (!body.preferredStartDate || !timePattern.test(body.preferredStartTime || '') || !body.preferredTimeZone)) return 'Choose a date, start time and time zone';
+  if (body.preferredEndTime && !timePattern.test(body.preferredEndTime)) return 'Invalid preferred end time';
+  if (body.preferredEndTime && body.preferredEndTime === body.preferredStartTime) return 'Start and end times must differ';
+  if (body.preferredTimeZone && !['America/Los_Angeles', 'America/Denver', 'America/Chicago', 'America/New_York', 'Europe/London', 'UTC'].includes(body.preferredTimeZone)) return 'Invalid time zone';
   if (body.submissionId != null && !UUID.test(body.submissionId)) return 'Invalid submissionId';
   if (body.smsConsent != null && typeof body.smsConsent !== 'boolean') return 'Invalid SMS consent';
   if (body.smsConsent === true && (body.smsConsentVersion !== SMS_CONSENT_VERSION || body.smsConsentDisclosure !== SMS_CONSENT_DISCLOSURE)) return 'Invalid SMS consent disclosure';
@@ -47,6 +56,10 @@ function canonicalIntake(body) {
   const result = {};
   for (const field of Object.keys(FIELD_MAX_LENGTH)) {
     if (field !== 'submissionId') result[field] = (body[field] || '').trim();
+  }
+  // Keep pre-Phase-2 fingerprints stable for submissions without a time window.
+  for (const field of ['preferredStartTime', 'preferredEndTime', 'preferredTimeZone']) {
+    if (!result[field]) delete result[field];
   }
   result.email = result.email.toLowerCase();
   result.smsConsent = body.smsConsent === true;
@@ -62,4 +75,34 @@ function consentRecord(data, timestamp) {
   } : null;
 }
 
-module.exports = { validateWebsiteIntake, canonicalIntake, consentRecord, SMS_CONSENT_VERSION, SMS_CONSENT_DISCLOSURE };
+// The request stores a wall-clock preference (not an appointment); an end time
+// before the start indicates overnight work and is shown as next day.
+function requestedWindow(data) {
+  if (!data.preferredStartDate) return '';
+  const start = data.preferredStartTime || '';
+  const end = data.preferredEndTime || '';
+  return [data.preferredStartDate, start, end ? '– ' + end + (end < start ? ' (next day)' : '') : '', start ? data.preferredTimeZone : ''].filter(Boolean).join(' ');
+}
+
+const DELIVERY_LEASE = 10 * 60 * 1000;
+const DELIVERY_CHANNELS = ['customer', 'management'];
+const initialDelivery = (now) => Object.fromEntries(DELIVERY_CHANNELS.map(channel => [channel, { state: 'pending', attempts: 0, dueAt: now }]));
+function deliveryDueAt(delivery) {
+  const times = DELIVERY_CHANNELS.map(channel => delivery[channel]?.dueAt).filter(Number.isFinite);
+  return times.length ? Math.min(...times) : null;
+}
+function claimDelivery(channel, now, token) {
+  if (!channel || !Number.isFinite(channel.dueAt) || channel.dueAt > now) return null;
+  // A crash or ambiguous provider outcome may have sent the email: do not automatically resend.
+  if (channel.state === 'sending') return { ...channel, state: 'unknown', dueAt: null, token: null };
+  if (!['pending', 'retry'].includes(channel.state)) return null;
+  return { state: 'sending', attempts: channel.attempts + 1, token, dueAt: now + DELIVERY_LEASE };
+}
+function completeDelivery(channel, token, outcome, now) {
+  if (channel?.state !== 'sending' || channel.token !== token) return null;
+  if (outcome === 'sent') return { ...channel, state: 'sent', dueAt: null, token: null };
+  if (outcome === 'rateLimit' && channel.attempts < 3) return { ...channel, state: 'retry', dueAt: now + channel.attempts * 5 * 60 * 1000, token: null };
+  return { ...channel, state: outcome === 'unknown' ? 'unknown' : 'failed', dueAt: null, token: null };
+}
+
+module.exports = { requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery, validateWebsiteIntake, canonicalIntake, consentRecord, SMS_CONSENT_VERSION, SMS_CONSENT_DISCLOSURE };

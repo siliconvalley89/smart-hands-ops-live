@@ -23,6 +23,7 @@ const ON_CALL = [
   'lookupAssetHistory',
   'resendInvoiceEmail',
   'resetDemoData', // demo project only: admin role
+  'resolveWebsiteIntake', // verified admin only: explicitly reviewed contact association
   'setClientCompany', // admin role
   'updateActiveJobClient', // admin role, validated client/company pair
 ];
