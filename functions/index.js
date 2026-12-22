@@ -1259,6 +1259,12 @@ exports.excludeTestRecord = onCall(async request => {
 // Private, approval-first lead workflow. The scheduler only prepares counts;
 // neither approval nor logging a manual send invokes an outbound provider.
 const { loadPipeline, scanPipeline, reviewFollowup } = require('./leadPipelineStore');
+const { loadManagementOverview } = require('./managementOverview');
+exports.getManagementOverview = onCall(async request => {
+  requireVerifiedAdmin(request);
+  // Fixed, read-only snapshot: no caller-defined query, writes or outbound sends.
+  return loadManagementOverview(getFirestore(), loadPipeline);
+});
 exports.getLeadPipeline = onCall(async request => {
   requireVerifiedAdmin(request);
   const days = request.data?.days;
