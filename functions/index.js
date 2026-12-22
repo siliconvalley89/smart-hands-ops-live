@@ -15,6 +15,7 @@ const Stripe = require('stripe');
 const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession, demoPaymentRecord } = require('./stripe');
 const { validateWebsiteIntake, canonicalIntake, consentRecord, requestedWindow, DELIVERY_CHANNELS, initialDelivery, deliveryDueAt, claimDelivery, completeDelivery } = require('./websiteIntake');
 const { normalizeEmail } = require('./emails');
+const { authTemplateId, canRequestVerification, nextVerificationWindow, verificationParams } = require('./authEmails');
 const { parseCompany, canApprove, ownsRecord, findOrCreateCompany, companyFields, syncRecordCompany, syncClientRecords } = require('./companies');
 const { REVERT_FIELDS, getTargetWindowMs, hasTechConflict, needsConflictCheck, toMillisValue } = require('./schedule');
 const { FIELD_ROLES, parseStaffAccount } = require('./accounts');
@@ -227,6 +228,14 @@ async function sendEmailJs(serviceId, templateId, publicKey, privateKey, templat
       if (!response.ok) throw new Error(`EmailJS ${response.status}: ${await response.text()}`);
     },
   );
+}
+
+// Non-secret template identifier in server-managed production configuration.
+// A missing or temporarily unavailable setting preserves the existing delivery paths.
+async function configuredAuthTemplate() {
+  if (!isLive()) return '';
+  const snap = await getFirestore().doc('systemMetadata/authEmailBranding').get().catch(() => null);
+  return authTemplateId(snap?.get('verificationTemplateId'));
 }
 
 // Sends a status-change email to the client via EmailJS REST API.
@@ -1073,26 +1082,56 @@ exports.createStaffAccount = onCall(
 
     try {
       const link = await getAuth().generateEmailVerificationLink(account.email);
-      await sendEmailJs(
-        emailjsServiceId.value().trim(),
-        emailjsTemplateId.value().trim(),
-        emailjsPublicKey.value().trim(),
-        emailjsPrivateKey.value().trim(),
-        {
-          to_email:       account.email,
-          to_name:        account.name,
-          job_status:     'Verify your email',
-          job_task:       '',
-          job_location:   '',
-          tech_name:      '',
+      const authTemplate = await configuredAuthTemplate();
+      await sendEmailJs(emailjsServiceId.value().trim(), authTemplate || emailjsTemplateId.value().trim(),
+        emailjsPublicKey.value().trim(), emailjsPrivateKey.value().trim(),
+        authTemplate ? verificationParams(account.email, link) : {
+          to_email: account.email, to_name: account.name, job_status: 'Verify your email',
+          job_task: '', job_location: '', tech_name: '', job_id: '',
           status_message: `Confirm your email address to finish setting up your account: ${link}`,
-          job_id:         '',
-        },
-      );
-    } catch (err) {
-      console.error('Verification email failed', err.message);
+        });
+    } catch {
+      // Provider errors could contain an action link: do not log them.
+      console.error('Account verification email delivery failed.');
     }
     return { uid: user.uid };
+  },
+);
+
+// The resend target is taken from Firebase Auth, never the callable body.
+exports.resendAccountVerification = onCall(
+  { secrets: [emailjsServiceId, emailjsPublicKey, emailjsPrivateKey] },
+  async (request) => {
+    if (!request.auth?.uid) throw new HttpsError('unauthenticated', 'Sign in first.');
+    if (!isLive()) throw new HttpsError('failed-precondition', 'Verification resend is available in production only.');
+    const account = await getAuth().getUser(request.auth.uid).catch(() => null);
+    if (!canRequestVerification(request.auth, account)) throw new HttpsError('permission-denied', 'Unable to verify this account.');
+    if (account.emailVerified) return { status: 'alreadyVerified' };
+    const template = await configuredAuthTemplate();
+    if (!template) return { status: 'native' };
+    const db = getFirestore();
+    const limit = db.collection('authEmailResendLimits').doc('uid-' + request.auth.uid);
+    const global = db.collection('authEmailResendLimits').doc('global');
+    const allowed = await db.runTransaction(async tx => {
+      const [accountSnap, globalSnap] = await Promise.all([tx.get(limit), tx.get(global)]);
+      const now = Date.now();
+      const accountNext = nextVerificationWindow(accountSnap.data(), now);
+      const globalNext = nextVerificationWindow(globalSnap.data(), now, true);
+      if (!accountNext || !globalNext) return false;
+      tx.set(limit, accountNext);
+      tx.set(global, globalNext);
+      return true;
+    });
+    if (!allowed) throw new HttpsError('resource-exhausted', 'Please wait before requesting another link.');
+    try {
+      const link = await getAuth().generateEmailVerificationLink(account.email);
+      await sendEmailJs(emailjsServiceId.value().trim(), template, emailjsPublicKey.value().trim(),
+        emailjsPrivateKey.value().trim(), verificationParams(account.email, link));
+      return { status: 'sent' };
+    } catch {
+      console.error('Branded verification delivery could not be confirmed.');
+      throw new HttpsError('unavailable', 'Unable to confirm verification email delivery.');
+    }
   },
 );
 

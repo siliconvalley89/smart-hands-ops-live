@@ -21,6 +21,7 @@ const ON_CALL = [
   'demoSignIn', // demo project only: shared access code + per-IP lockout
   'getInvoicePdf',
   'lookupAssetHistory',
+  'resendAccountVerification', // signed-in account only; bounded custom resend
   'resendInvoiceEmail',
   'resetDemoData', // demo project only: admin role
   'resolveWebsiteIntake', // verified admin only: explicitly reviewed contact association
