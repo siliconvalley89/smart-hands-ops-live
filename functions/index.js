@@ -13,7 +13,7 @@ const { reminderStageFor } = require('./reminders');
 const { quoteTotalCents, quoteAcceptProblem, buildQuoteJob } = require('./quote');
 const Stripe = require('stripe');
 const { checkoutAction, checkoutProblem, checkoutSessionParams, paymentFromCheckoutSession, demoPaymentRecord } = require('./stripe');
-const { validateWebsiteIntake } = require('./websiteIntake');
+const { validateWebsiteIntake, canonicalIntake, consentRecord } = require('./websiteIntake');
 const { normalizeEmail } = require('./emails');
 const { parseCompany, canApprove, ownsRecord, findOrCreateCompany, companyFields, syncRecordCompany, syncClientRecords } = require('./companies');
 const { REVERT_FIELDS, getTargetWindowMs, hasTechConflict, needsConflictCheck, toMillisValue } = require('./schedule');
@@ -65,7 +65,7 @@ const pacificDayAt8am = (dateStr) => {
   return new Date(utcGuess + (8 - pacificHour) * 60 * 60 * 1000);
 };
 
-const turnstileVerified = async (token, req) => {
+const turnstileVerified = async (token, req, expectedAction) => {
   if (typeof token !== 'string' || !token) return false;
   const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
     method: 'POST',
@@ -77,7 +77,8 @@ const turnstileVerified = async (token, req) => {
   });
   const result = await response.json();
   if (result.success !== true) console.warn('Website intake Turnstile rejected', result['error-codes']);
-  return result.success === true;
+  return result.success === true && (!expectedAction ||
+    (result.action === expectedAction && result.hostname === 'www.siliconvalleysmarthands.com'));
 };
 
 initializeApp();
@@ -1780,61 +1781,93 @@ exports.listApprovedReviews = onRequest({ invoker: 'public', cors: WEBSITE_ORIGI
 
 exports.createJobFromWebsite = onRequest({ invoker: 'public', cors: ['https://www.siliconvalleysmarthands.com'], secrets: [turnstileSecretKey] }, async (req, res) => {
   if (rejectUnlessLive(res)) return;
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (!req.is('application/json')) return res.status(415).json({ error: 'JSON required' });
 
   const db = getFirestore();
-  if (!(await websiteIntakeAllowed(db, req))) {
-    return res.status(429).json({ error: 'Too many requests. Please try again later.' });
-  }
-
   const body = req.body || {};
-  if (!(await turnstileVerified(body.turnstileToken, req))) {
-    return res.status(403).json({ error: 'Verification failed. Please try again.' });
-  }
-
   const validationError = validateWebsiteIntake(body);
-  if (validationError) {
-    return res.status(400).json({ error: validationError });
-  }
-
-  const { fullName, companyName, serviceType, email, phone, urgencyLevel, preferredStartDate, scopeOfWork } = body;
-
-  const jobData = {
-    client:            fullName,
-    clientCompany:     companyName || '',
-    clientEmail:       normalizeEmail(email),
-    clientPhone:       phone.trim(),
-    location:          '',
-    rawLocation:       '',
-    lat:               null,
-    lng:               null,
-    task:              serviceType,
-    details:           scopeOfWork || '',
-    serialNumber:      '',
-    urgency:           urgencyLevel || '',
-    scheduledFor:      preferredStartDate ? pacificDayAt8am(preferredStartDate) : null,
-    status:            'Pending',
-    assignedTechName:  '',
-    assignedTechEmail: '',
-    assignedTechDistanceMiles: null,
-    assignedTechDistanceKm:    null,
-    billingMigrated:   true,
-    invoiceSent:       false,
-    clientSignedOff:   false,
-    source:            'website',
-    createdAt:         new Date(),
-  };
-
+  if (validationError) return res.status(400).json({ error: validationError });
+  const version2 = Boolean(body.submissionId);
   try {
-    const docRef = await db.collection('jobs').add(jobData);
-    return res.status(200).json({ success: true, jobId: docRef.id });
+    if (!(await websiteIntakeAllowed(db, req))) {
+      return res.status(429).json({ error: 'Too many requests. Please try again later.' });
+    }
+    if (!(await turnstileVerified(body.turnstileToken, req, version2 ? 'service_request' : undefined))) {
+      return res.status(403).json({ error: 'Verification failed. Please try again.' });
+    }
+
+    const data = canonicalIntake(body);
+    const jobData = {
+      client: data.fullName, clientCompany: data.companyName,
+      clientEmail: data.email, clientPhone: data.phone,
+      location: data.location, rawLocation: data.location, lat: null, lng: null,
+      task: data.serviceType, details: data.scopeOfWork, serialNumber: '',
+      urgency: data.urgencyLevel,
+      scheduledFor: data.preferredStartDate ? pacificDayAt8am(data.preferredStartDate) : null,
+      status: 'Pending', assignedTechName: '', assignedTechEmail: '',
+      assignedTechDistanceMiles: null, assignedTechDistanceKm: null,
+      billingMigrated: true, invoiceSent: false, clientSignedOff: false,
+      source: 'website', createdAt: FieldValue.serverTimestamp(),
+      ...(version2 ? { websiteIntakeVersion: 2 } : {}),
+    };
+    const jobRef = db.collection('jobs').doc();
+    const receiptRef = version2 ? db.collection('websiteIntakeReceipts').doc(body.submissionId.toLowerCase()) : null;
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex');
+    const consent = consentRecord(data, FieldValue.serverTimestamp());
+    const result = await db.runTransaction(async (tx) => {
+      if (receiptRef) {
+        const receipt = await tx.get(receiptRef);
+        if (receipt.exists) {
+          if (receipt.get('fingerprint') !== fingerprint) return { conflict: true };
+          return { jobId: receipt.get('jobId') };
+        }
+      }
+      tx.create(jobRef, jobData);
+      if (consent) tx.create(db.collection('smsConsents').doc(jobRef.id), consent);
+      if (receiptRef) tx.create(receiptRef, { jobId: jobRef.id, fingerprint, createdAt: FieldValue.serverTimestamp() });
+      return { jobId: jobRef.id };
+    });
+    if (result.conflict) return res.status(409).json({ error: 'Request reference already used for different details' });
+    return res.status(200).json({ success: true, jobId: result.jobId, intakeVersion: version2 ? 2 : 1 });
   } catch (err) {
     console.error('createJobFromWebsite failed:', err.message);
-    return res.status(500).json({ error: 'Failed to create job' });
+    return res.status(500).json({ error: 'Failed to record request. Please try again.' });
   }
 });
+
+// The v2 website no longer sends email from the browser. Only send minimal
+// acknowledgment/alert text; never echo unverified scope to a supplied email.
+exports.emailWebsiteIntake = onDocumentCreated({
+  document: 'jobs/{jobId}',
+  secrets: [emailjsServiceId, emailjsTemplateId, emailjsPublicKey, emailjsPrivateKey],
+}, async (event) => {
+  if (!isLive() || !event.data) return;
+  const job = event.data.data();
+  if (job.source !== 'website' || job.websiteIntakeVersion !== 2) return;
+  const jobId = event.params.jobId;
+  const db = getFirestore();
+  const marker = db.collection('websiteIntakeEmailClaims').doc(jobId);
+  const reserved = await db.runTransaction(async (tx) => {
+    if ((await tx.get(marker)).exists) return false;
+    tx.create(marker, { createdAt: FieldValue.serverTimestamp() });
+    return true;
+  });
+  if (!reserved) return;
+  const send = (email, name, status, message) => sendEmailJs(
+    emailjsServiceId.value().trim(), emailjsTemplateId.value().trim(),
+    emailjsPublicKey.value().trim(), emailjsPrivateKey.value().trim(),
+    { to_email: email, to_name: name, job_status: status, job_task: '',
+      job_location: '', tech_name: '', status_message: message, job_id: jobId }
+  );
+  const outcomes = await Promise.allSettled([
+    send(job.clientEmail, 'Customer', 'Request received', 'We received your request. Availability, pricing and dispatch are subject to review and confirmation.'),
+    send('info@siliconvalleysmarthands.com', 'SVSH management', 'New website request', 'A new public request is pending review in SV Smart Aide. Open the app to review the details.'),
+  ]);
+  await marker.update({ customerEmail: outcomes[0].status, ownerEmail: outcomes[1].status, completedAt: FieldValue.serverTimestamp() });
+  if (outcomes.some((outcome) => outcome.status === 'rejected')) console.error('Website intake email delivery failed', jobId);
+});
+
 // ── Demo project only: gated persona sign-in and data reset ─────────────────────
 // Exported only when deploying to the demo project (the Firebase CLI passes GCLOUD_PROJECT to
 // function discovery), and every handler re-checks isDemo() at runtime. Production never has them.

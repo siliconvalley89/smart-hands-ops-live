@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const { validateWebsiteIntake } = require('../../functions/websiteIntake.js');
+const { validateWebsiteIntake, canonicalIntake, consentRecord, SMS_CONSENT_VERSION, SMS_CONSENT_DISCLOSURE } = require('../../functions/websiteIntake.js');
 
 const valid = (overrides = {}) => ({
   fullName: 'Jane Doe',
@@ -58,5 +58,29 @@ describe('validateWebsiteIntake', () => {
 
   it('allows optional fields to be omitted', () => {
     expect(validateWebsiteIntake({ fullName: 'Jane', email: 'jane@example.com', phone: '4085550100', serviceType: 'Repair' })).toBe('');
+  });
+});
+
+describe('versioned website intake', () => {
+  const submissionId = '2ad17266-0a98-4c2b-8e53-a92e56bea237';
+  const v2 = (overrides = {}) => valid({ submissionId, urgencyLevel: 'Standard', location: 'Equinix SV5', ...overrides });
+  it('preserves the site, normalizes email and trims fields', () => {
+    const payload = v2({ email: ' JANE@example.com ', location: ' Equinix SV5 ' });
+    expect(validateWebsiteIntake(payload)).toBe('');
+    expect(canonicalIntake(payload)).toMatchObject({ location: 'Equinix SV5', email: 'jane@example.com', smsConsent: false });
+    expect(canonicalIntake(payload)).not.toHaveProperty('submissionId');
+  });
+  it('rejects invalid identifiers, whitespace-only fields and impossible dates', () => {
+    expect(validateWebsiteIntake(v2({ submissionId: 'wrong' }))).toBe('Invalid submissionId');
+    expect(validateWebsiteIntake(v2({ fullName: '   ' }))).toBe(REQUIRED);
+    expect(validateWebsiteIntake(v2({ preferredStartDate: '2026-02-30' }))).toBe('Invalid preferredStartDate');
+    expect(validateWebsiteIntake(v2({ urgencyLevel: 'unknown' }))).toBe('Invalid urgency');
+  });
+  it('requires exact disclosure for affirmative consent and stores a server-authored record', () => {
+    expect(validateWebsiteIntake(v2({ smsConsent: true }))).toBe('Invalid SMS consent disclosure');
+    const payload = v2({ smsConsent: true, smsConsentVersion: SMS_CONSENT_VERSION, smsConsentDisclosure: SMS_CONSENT_DISCLOSURE });
+    expect(validateWebsiteIntake(payload)).toBe('');
+    expect(consentRecord(canonicalIntake(payload), 'timestamp')).toMatchObject({ source: 'website', recordedBy: 'jane@example.com', consentedAt: 'timestamp', smsConsent: true });
+    expect(consentRecord(canonicalIntake(v2()), 'timestamp')).toBeNull();
   });
 });
