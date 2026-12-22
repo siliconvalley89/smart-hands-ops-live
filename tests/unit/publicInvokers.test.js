@@ -34,6 +34,7 @@ const ON_CALL = [
   'setCompanyContacts', // verified admin only; explicitly confirmed contacts
   'setInvoiceDeliveryContact', // verified admin only; audited delivery-only change
   'setJobBillingContact', // verified admin only; audited pre-invoice override
+  'setResponseTimer', // verified admin only; server-owned hold state and audit
   'updateActiveJobClient', // admin role, validated client/company pair
 ];
 

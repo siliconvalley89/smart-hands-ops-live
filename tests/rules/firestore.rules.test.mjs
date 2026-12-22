@@ -162,6 +162,18 @@ describe('jobs', () => {
     await assertSucceeds(getDoc(doc(as.admin(), 'jobs/job-done')));
   });
 
+  it('response timer metadata is server-owned, even for administrators', async () => {
+    const responseTimer = { revision: 1, totalPausedMs: 0, pausedAtMs: 123, reason: 'scopePricing' };
+    for (const ctx of [as.admin(), as.assistant(), as.tech(), as.client(), as.anon()]) {
+      await assertFails(updateDoc(doc(ctx, 'jobs/job-open'), { responseTimer }));
+    }
+    await assertFails(setDoc(doc(as.admin(), 'jobs/forged-timer'), newJob({ responseTimer })));
+    // Server-set timer fields do not block ordinary admin edits.
+    await testEnv.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), 'jobs/job-open'), { responseTimer }));
+    await assertSucceeds(updateDoc(doc(as.admin(), 'jobs/job-open'), { details: 'Updated scope' }));
+    await assertFails(updateDoc(doc(as.admin(), 'jobs/job-open'), { 'responseTimer.pausedAtMs': null }));
+  });
+
   it('assistant reads open migrated jobs but not completed ones', async () => {
     await assertSucceeds(getDoc(doc(as.assistant(), 'jobs/job-open')));
     await assertFails(getDoc(doc(as.assistant(), 'jobs/job-done')));

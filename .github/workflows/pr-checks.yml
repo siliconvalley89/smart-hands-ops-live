@@ -88,3 +88,6 @@ jobs:
 
       - name: Demo bundle isolation
         run: npm run check:bundle -- demo
+
+      - name: Response timer server authorization and clock tests
+        run: node --test functions/response-timer.test.cjs

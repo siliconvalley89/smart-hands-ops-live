@@ -19,6 +19,7 @@ const { intakeExclusionDecision } = require('./leadPipeline');
 const { parseBillingContact, parseDeliveryContact, parseContactProfile, readContactContext, notificationRecipients, invoiceIdentityMatches, effectiveBillingContext, effectiveDeliveryContext, snapshotForInvoice } = require('./companyContacts');
 const { authTemplateId, canRequestVerification, nextVerificationWindow, verificationParams } = require('./authEmails');
 const { operationalTemplates } = require('./operationalEmails');
+const { RESPONSE_TIMER_REASONS, transitionResponseTimer } = require('./responseTimer');
 const { parseCompany, canApprove, ownsRecord, findOrCreateCompany, companyFields, syncRecordCompany, syncClientRecords } = require('./companies');
 const { REVERT_FIELDS, getTargetWindowMs, hasTechConflict, needsConflictCheck, toMillisValue } = require('./schedule');
 const { FIELD_ROLES, parseStaffAccount } = require('./accounts');
@@ -1042,6 +1043,31 @@ function requiredDocumentId(value) {
   }
   return value;
 }
+// A staff-only hold never changes a booking, assignment, or customer's job status.
+exports.setResponseTimer = onCall(async request => {
+  requireVerifiedAdmin(request);
+  const { action, reason, revision } = request.data || {};
+  const jobId = requiredDocumentId(request.data?.jobId);
+  if (!['pause', 'resume'].includes(action) || !Number.isSafeInteger(revision) || revision < 0 ||
+      (action === 'pause' && !RESPONSE_TIMER_REASONS.includes(reason))) {
+    throw new HttpsError('invalid-argument', 'Choose a valid response timer action and reason.');
+  }
+  const db = getFirestore();
+  const ref = db.collection('jobs').doc(jobId);
+  const audit = db.collection('auditLog').doc();
+  return db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError('not-found', 'Job not found.');
+    const next = transitionResponseTimer(snap.data(), { action, reason, revision }, Date.now());
+    if (!next) throw new HttpsError('failed-precondition', 'Timer changed or job is no longer an unscheduled pending request. Reload and review.');
+    tx.update(ref, { responseTimer: next });
+    tx.create(audit, { entityType: 'job', jobId, action: action === 'pause' ? 'responseTimerPaused' : 'responseTimerResumed',
+      actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp(),
+      details: { reason: next.reason ?? null, pausedAtMs: next.pausedAtMs, totalPausedMs: next.totalPausedMs, revision: next.revision } });
+    return { ok: true };
+  });
+});
+
 exports.setCompanyContacts = onCall(async request => {
   requireVerifiedAdmin(request);
   const companyId = requiredDocumentId(request.data?.companyId);
@@ -1943,7 +1969,7 @@ exports.syncRoleClaim = onDocumentWritten('users/{uid}', async (event) => {
 // Replace the cors origin with your website's actual domain for tighter security.
 // ── Audit log: job changes and payment events, written server-side and readable by admins only ──
 // The company ID goes with companyName; the sign-off stamp repeats the entry for the sign-off itself
-const AUDIT_IGNORED_JOB_FIELDS = ['companyId', 'clientSignedOffBy', 'clientSignedOffName', 'clientSignedOffAt', 'updatedAt', 'updatedBy', 'photoCounts', 'lastMessageAt', 'lastMessageBy', 'lastClientMessageAt', 'lastClientMessageBy'];
+const AUDIT_IGNORED_JOB_FIELDS = ['companyId', 'clientSignedOffBy', 'clientSignedOffName', 'clientSignedOffAt', 'updatedAt', 'updatedBy', 'photoCounts', 'lastMessageAt', 'lastMessageBy', 'lastClientMessageAt', 'lastClientMessageBy', 'responseTimer'];
 const AUDIT_DETAIL_FIELDS = ['client', 'task', 'status', 'scheduledFor'];
 
 function auditValue(value) {
