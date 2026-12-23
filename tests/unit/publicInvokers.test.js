@@ -14,6 +14,7 @@ const ofKind = (kind) => httpFunctions.filter((fn) => fn.kind === kind);
 const ON_REQUEST = ['createJobFromWebsite', 'listApprovedReviews', 'stripeWebhook', 'submitWebsiteReview'];
 const ON_CALL = [
   'acceptQuote',
+  'closeProjectWorkOrder', // verified administrator only, no invoice
   'createPaymentCheckout',
   'createStaffAccount',
   'deleteJobAttachment', // admin role, verifies the attachment object path
@@ -23,6 +24,7 @@ const ON_CALL = [
   'getInvoicePdf',
   'getLeadPipeline', // verified admin only
   'getManagementOverview', // verified admin only; bounded read-only aggregate
+  'linkInvoiceWorkOrder', // verified administrator only, same-company, zero-dollar child
   'lookupAssetHistory',
   'prepareInvoiceBilling', // verified admin only; freezes private bill-to snapshot
   'resendAccountVerification', // signed-in account only; bounded custom resend

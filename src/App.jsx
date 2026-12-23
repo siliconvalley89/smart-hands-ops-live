@@ -938,19 +938,26 @@ function App() {
   };
 
   const adminSignOffWork = async (job) => {
+    if ((job.invoiceParentId || job.invoiceChildIds?.length) && job.status !== 'Completed') {
+      try { await httpsCallable(functions, 'closeProjectWorkOrder')({ jobId: job.id }); }
+      catch (error) { setAppError(error.message || 'Unable to close linked work order.'); }
+      return;
+    }
+    if (job.invoiceParentId) { setAppError('This work order is billed on the project invoice.'); return; }
+    if (job.invoiceChildIds?.length && !(await askConfirm('Issue one consolidated invoice for this project and notify its verified billing contact? Confirm the final fee before issuing.', 'Issue invoice'))) return;
     if (!(Number(job.serviceFee) > 0)) {
       setAppError('Enter a service fee before signing off.');
       return;
     }
     try {
       const signedOffAt = job.adminSignedOffAt || new Date();
-      const updates = { adminSignedOff: true, adminSignedOffAt: signedOffAt, updatedAt: new Date(), updatedBy: firebaseUser?.email };
+      const updates = { ...(job.invoiceChildIds?.length ? {} : { adminSignedOff: true, adminSignedOffAt: signedOffAt }), updatedAt: new Date(), updatedBy: firebaseUser?.email };
       if (!job.invoicePdfPath) {
         const { data: billingSnapshot } = await httpsCallable(functions, 'prepareInvoiceBilling')({ jobId: job.id });
         // The issue date printed on the first invoice is independent of work signoff.
         // Do not redetermine terms for an already-issued legacy record.
         const invoiceDates = job.invoiceSent === true ? {} : newInvoiceDates(new Date());
-        updates.invoicePdfPath = await uploadInvoicePdf({ ...job, billingSnapshot, ...invoiceDates }, signedOffAt);
+        updates.invoicePdfPath = await uploadInvoicePdf({ ...job, ...(billingSnapshot.projectInvoiceAmounts || {}), billingSnapshot, ...invoiceDates }, signedOffAt);
         updates.invoiceSent = true;
         updates.invoiceSentAt = job.invoiceSentAt || invoiceDates.invoiceIssuedAt || signedOffAt;
         Object.assign(updates, invoiceDates);
