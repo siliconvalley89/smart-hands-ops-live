@@ -136,6 +136,16 @@ service cloud.firestore {
       return counts.get('before', 0) >= 1 && counts.get('after', 0) >= 1;
     }
 
+    // Only the callable can create or approve the exception. A reassigned technician
+    // must obtain a fresh approval; an approved exception never substitutes for check-in.
+    function hasCompletionEvidence(data) {
+      let exception = data.get('photoException', {});
+      return hasBeforeAndAfterPhotos(data) ||
+        (exception.get('status', '') == 'approved' &&
+          exception.get('technicianEmail', '') == data.get('assignedTechEmail', '') &&
+          exception.get('technicianEmail', '') != '');
+    }
+
     function canReadJobMedia(jobId) {
       let job = get(/databases/$(database)/documents/jobs/$(jobId)).data;
       return isAdmin() ||
@@ -287,7 +297,7 @@ service cloud.firestore {
       );
 
       allow create: if isSignedIn() && (
-        (isAdmin() && !request.resource.data.keys().hasAny(['invoiceParentId', 'invoiceChildIds']) && !request.resource.data.keys().hasAny(['responseTimer', 'invoiceIssuedAt', 'invoiceDueAt'])) ||
+        (isAdmin() && !request.resource.data.keys().hasAny(['invoiceParentId', 'invoiceChildIds', 'photoException']) && !request.resource.data.keys().hasAny(['responseTimer', 'invoiceIssuedAt', 'invoiceDueAt'])) ||
         // Staff and clients create only jobs whose billing is stored separately.
         (isAdminAssistant() &&
           request.resource.data.status in ['Pending', 'Assigned', 'Dispatched'] &&
@@ -319,7 +329,7 @@ service cloud.firestore {
           request.resource.data.get('updatedBy', '') == request.auth.token.email)
       );
 
-      allow update: if isSignedIn() && (
+      allow update: if isSignedIn() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['photoException']) && (
         (isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['invoiceParentId', 'invoiceChildIds']) &&
           (!projectLinked(resource.data) || (
             !request.resource.data.diff(resource.data).affectedKeys().hasAny(['companyId', 'clientEmail', 'isTestData', 'adminSignedOff', 'adminSignedOffAt', 'completedAt']) &&
@@ -371,11 +381,11 @@ service cloud.firestore {
           breakChangeAllowed() &&
           // Checkout requires a before and an after photo, matching the app's checkout gate
           (request.resource.data.get('checkOutAt', null) == null || resource.data.get('checkOutAt', null) != null ||
-            hasBeforeAndAfterPhotos(resource.data)) &&
+            hasCompletionEvidence(resource.data)) &&
           // Sign-off requests need a check-in, no break still running, and before and after photos
           (request.resource.data.status != 'Ready for Signoff' || resource.data.status == 'Ready for Signoff' ||
             (request.resource.data.get('checkInAt', null) != null && noOpenBreak(request.resource.data) &&
-              hasBeforeAndAfterPhotos(resource.data)))) ||
+              hasCompletionEvidence(resource.data)))) ||
         // Clients can only sign off their own job once work is ready; admins mark it Completed.
         // updatedBy is who signed; stampClientJob copies it to clientSignedOffBy.
         (clientOwns(resource.data) && clientCanApprove() &&

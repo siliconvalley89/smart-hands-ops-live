@@ -1,4 +1,5 @@
 import ProjectInvoice from './ProjectInvoice';
+import PhotographyException from './PhotographyException';
 import JobBillingContact from './JobBillingContact';
 import ResponseTimerControl from './ResponseTimerControl';
 import { doc, updateDoc } from 'firebase/firestore';
@@ -12,7 +13,7 @@ import { calcInvoiceTotal } from '../lib/invoiceTotals';
 import { getReceivableStatus } from '../lib/payments';
 import { formatSlaLabel, getResponseSla } from '../lib/sla';
 import { isFieldRole } from '../lib/roles';
-import { formatDate, getPhotoCount, getCheckoutBlockReason, getBreakReturnTime, getBreakStartBlock, isOnBreak } from '../lib/jobDisplay';
+import { formatDate, getPhotoCount, hasApprovedPhotoException, getCheckoutBlockReason, getBreakReturnTime, getBreakStartBlock, isOnBreak } from '../lib/jobDisplay';
 import TechNameWithPhoto from './TechNameWithPhoto';
 import JobMedia from './JobMedia';
 import PayBalanceButton from './PayBalanceButton';
@@ -150,7 +151,7 @@ export default function ActiveJobs({
             const receivable = getReceivableStatus(job, jobPayments[job.id] || []);
             const beforeReady = getPhotoCount(job, 'before') > 0;
             const afterReady = getPhotoCount(job, 'after') > 0;
-            const canRequestSignoff = isFieldRole(profile.role) && ['Assigned', 'Dispatched', 'En Route', 'On Site'].includes(job.status) && beforeReady && afterReady && Boolean(job.checkInAt);
+            const canRequestSignoff = isFieldRole(profile.role) && ['Assigned', 'Dispatched', 'En Route', 'On Site'].includes(job.status) && ((beforeReady && afterReady) || hasApprovedPhotoException(job)) && Boolean(job.checkInAt);
             const sla = profile.role !== 'client' ? getResponseSla(job, now) : null;
             const onBreak = isOnBreak(job);
             const canClientSignoff = clientCanApprove(profile) && job.status === 'Ready for Signoff' && !job.clientSignedOff;
@@ -274,6 +275,7 @@ export default function ActiveJobs({
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-6">
                   <div className="rounded-3xl bg-slate-950/40 border border-slate-700 p-4">
+                    <PhotographyException job={job} profile={profile} />
                     <JobMedia
                       job={job}
                       profile={profile}

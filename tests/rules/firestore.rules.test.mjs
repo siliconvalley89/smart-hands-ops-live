@@ -882,6 +882,19 @@ describe('tech checkout and sign-off gates', () => {
     await assertFails(techUpdate({ checkOutAt: new Date() }));
   });
 
+  it('only server-approved evidence for the currently assigned technician substitutes for photos', async () => {
+    const pending = { status: 'pending', technicianEmail: TECH };
+    await seedOnsite({ checkInAt: new Date(), photoException: pending });
+    await assertFails(techUpdate({ checkOutAt: new Date(), photoException: { ...pending, status: 'approved' } }));
+    await assertFails(updateDoc(doc(as.admin(), 'jobs/job-onsite'), { photoException: { ...pending, status: 'approved' } }));
+    await assertFails(techUpdate({ checkOutAt: new Date() }));
+    await seedOnsite({ checkInAt: new Date(), photoException: { status: 'approved', technicianEmail: OTHER_TECH } });
+    await assertFails(techUpdate({ checkOutAt: new Date() }));
+    await seedOnsite({ checkInAt: new Date(), photoException: { status: 'approved', technicianEmail: TECH } });
+    await assertSucceeds(techUpdate({ checkOutAt: new Date() }));
+    await assertSucceeds(techUpdate({ status: 'Ready for Signoff', signoffRequestedAt: new Date() }));
+  });
+
   it('tech can check out once both a before and an after photo exist', async () => {
     await seedOnsite({ checkInAt: new Date(), photoCounts: { before: 2, after: 1 } });
     await assertSucceeds(techUpdate({ checkOutAt: new Date() }));

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { linkProblem, issueProblem } = require('./projectInvoice');
+const { linkProblem, issueProblem, completionEvidencePresent } = require('./projectInvoice');
 const open = { companyId:'acme', status:'Assigned', billingMigrated:true, invoiceSent:false };
 test('only same-company open genuine zero-charge jobs can link', () => {
   assert.equal(linkProblem(open,open,{}, {},false,false), null);
@@ -20,4 +20,13 @@ test('only closed linked work can produce one invoice', () => {
   assert.ok(issueProblem('anchor',anchor,[{...child,companyId:'other'}],{serviceFee:1962}));
   assert.ok(issueProblem('anchor',anchor,[child],{serviceFee:0}));
   assert.ok(issueProblem('anchor',{...anchor,invoiceSent:true},[child],{serviceFee:1962}));
+});
+
+test('linked closeout preserves photo controls including current assignment', () => {
+  const job = { assignedTechEmail: 'assigned@example.test' };
+  assert.equal(completionEvidencePresent(job), false);
+  assert.equal(completionEvidencePresent({ ...job, photoCounts: { before: 1, after: 1 } }), true);
+  assert.equal(completionEvidencePresent({ ...job, photoException: { status: 'pending', technicianEmail: job.assignedTechEmail } }), false);
+  assert.equal(completionEvidencePresent({ ...job, photoException: { status: 'approved', technicianEmail: job.assignedTechEmail } }), true);
+  assert.equal(completionEvidencePresent({ ...job, photoException: { status: 'approved', technicianEmail: 'previous@example.test' } }), false);
 });

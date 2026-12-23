@@ -1,4 +1,5 @@
 import ProjectInvoice from './ProjectInvoice';
+import PhotographyException from './PhotographyException';
 import JobBillingContact from './JobBillingContact';
 import { useState } from 'react';
 import { Mail, Shield, Trash2 } from 'lucide-react';
@@ -99,6 +100,7 @@ export default function CompletedJobs({
                     </div>
                   </div>
                   <ProjectInvoice job={job} profile={profile} />
+                  <PhotographyException job={job} profile={profile} />
                   <CompletedJobPhotos job={job} profile={profile} canDownloadPhotos={canDownloadPhotos} downloadPhotos={downloadPhotos} />
                   {profile.role === 'admin' && !job.invoiceParentId && <JobBillingContact job={job} />}
                   {canViewInvoice && !job.invoiceParentId && (

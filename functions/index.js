@@ -1091,6 +1091,10 @@ exports.closeProjectWorkOrder = onCall(async request => {
         (job.breaks || []).some(b => b.startAt && !b.endAt)) {
       throw new HttpsError('failed-precondition', 'Linked work must be checked out and ready for signoff.');
     }
+    const { completionEvidencePresent } = require('./projectInvoice');
+    if (!completionEvidencePresent(job)) {
+      throw new HttpsError('failed-precondition', 'Complete the photo evidence or obtain a current approved photography exception.');
+    }
     const parent = job.invoiceParentId ? (await tx.get(db.collection('jobs').doc(job.invoiceParentId))).data() : null;
     if (job.invoiceParentId && (!parent || !parent.invoiceChildIds?.includes(jobId) || parent.companyId !== job.companyId || parent.invoiceSent)) {
       throw new HttpsError('failed-precondition', 'Review the project association.');
@@ -1101,6 +1105,33 @@ exports.closeProjectWorkOrder = onCall(async request => {
     tx.create(db.collection('auditLog').doc(), { entityType: 'job', jobId, action: 'projectWorkClosedWithoutInvoice',
       actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp() });
     return { closed: true };
+  });
+});
+
+// A technician submits actual written evidence; a distinct verified admin reviews it.
+exports.reviewPhotoException = onCall(async request => {
+  const token = request.auth?.token;
+  if (token?.email_verified !== true || !token.email) throw new HttpsError('permission-denied', 'Verified account required.');
+  const jobId = requiredDocumentId(request.data?.jobId);
+  const action = request.data?.action;
+  const db = getFirestore();
+  const ref = db.collection('jobs').doc(jobId);
+  return db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    const job = snap.data();
+    if (!job || job.status === 'Completed' || job.invoiceSent || job.billingMigrated !== true) {
+      throw new HttpsError('failed-precondition', 'Only an open job can receive a photography exception.');
+    }
+    const { photoExceptionDecision } = require('./photoException');
+    const result = photoExceptionDecision(job, token, request.data);
+    if (result.error) throw new HttpsError(result.code, result.error);
+    const receipt = { ...result.receipt, ...(action === 'request' ? { requestedAt: FieldValue.serverTimestamp() } : { reviewedAt: FieldValue.serverTimestamp() }), updatedAt: FieldValue.serverTimestamp() };
+    tx.update(ref, { photoException: receipt, updatedAt: FieldValue.serverTimestamp(), updatedBy: token.email });
+    tx.create(db.collection('auditLog').doc(), {
+      entityType: 'job', jobId, action: 'photoException' + action,
+      actorEmail: token.email, createdAt: FieldValue.serverTimestamp(), details: receipt,
+    });
+    return { saved: true };
   });
 });
 

@@ -16,4 +16,10 @@ function issueProblem(anchorId, job, children, billing) {
   if (!Number.isFinite(Number(billing?.serviceFee)) || Number(billing.serviceFee) <= 0) return 'Finalize the positive project service fee before issuing.';
   return null;
 }
-module.exports = { linkProblem, issueProblem };
+function completionEvidencePresent(job) {
+  const counts = job.photoCounts || {};
+  const exception = job.photoException;
+  return (counts.before >= 1 && counts.after >= 1) ||
+    Boolean(exception?.status === 'approved' && job.assignedTechEmail && exception.technicianEmail === job.assignedTechEmail);
+}
+module.exports = { linkProblem, issueProblem, completionEvidencePresent };
