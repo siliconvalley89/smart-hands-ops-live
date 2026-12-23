@@ -1,3 +1,12 @@
+// Keep legacy standalone completed jobs visible, but project closeout alone is
+// not invoice issuance. Never hide an actually issued invoice because of a link.
+export const selectReceivableJobs = (sentJobs, completedJobs) => {
+  const byId = new Map();
+  [...sentJobs, ...completedJobs].forEach((job) => byId.set(job.id, job));
+  return [...byId.values()].filter((job) => job.isTestData !== true &&
+    (job.invoiceSent === true || (!job.invoiceParentId && !job.invoiceChildIds?.length)));
+};
+
 export const AGING_BUCKETS = [
   { value: 'current', label: 'Current' },
   { value: '1-30', label: '1–30 days' },

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Timestamp, collection, doc, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { getReceivableStatus } from '../lib/payments';
+import { selectReceivableJobs } from '../lib/receivableSummary';
 
 export const RECENT_WINDOW_DAYS = 365;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -41,11 +42,7 @@ export default function useReceivables({ includeOlder, setAppError }) {
     return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
   }, [includeOlder, setAppError]);
 
-  const jobs = useMemo(() => {
-    const byId = new Map();
-    [...sentJobs, ...completedJobs].forEach((job) => byId.set(job.id, job));
-    return [...byId.values()].filter(job => job.isTestData !== true);
-  }, [sentJobs, completedJobs]);
+  const jobs = useMemo(() => selectReceivableJobs(sentJobs, completedJobs), [sentJobs, completedJobs]);
   const jobIdsKey = jobs.map((job) => job.id).sort().join('|');
 
   useEffect(() => {
