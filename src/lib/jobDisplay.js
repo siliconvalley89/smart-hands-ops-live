@@ -49,12 +49,17 @@ export const getPhotoAddBlockReason = (job, role, now = Date.now()) => {
   return now < toMillis(job.checkOutAt) + hours * HOUR_MS ? '' : 'The photo window for this visit has closed.';
 };
 
+export const hasApprovedPhotoException = (job) =>
+  job?.photoException?.status === 'approved' &&
+  Boolean(job.assignedTechEmail) && job.photoException.technicianEmail === job.assignedTechEmail;
+
 export const getCheckoutBlockReason = (job) => {
   const missingPhotos = ['before', 'after'].filter((type) => getPhotoCount(job, type) === 0);
-  if (missingPhotos.length) return `Upload at least one ${missingPhotos.join(' and ')} photo before checking out.`;
+  if (missingPhotos.length && !hasApprovedPhotoException(job)) return `Upload at least one ${missingPhotos.join(' and ')} photo before checking out.`;
   if (job.checkInAt && Date.now() - toMillis(job.checkInAt) >= LONG_SHIFT_MS) {
     const hasLongBreak = (job.breaks || []).some((b) => b.startAt && b.endAt && toMillis(b.endAt) - toMillis(b.startAt) >= MIN_BREAK_MS);
     if (!hasLongBreak) return 'After 5 hours on site, take a 30-minute break before checking out.';
   }
   return '';
 };
+
