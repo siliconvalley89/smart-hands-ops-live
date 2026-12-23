@@ -70,9 +70,44 @@ service cloud.firestore {
       );
     }
 
+    function projectLinked(job) {
+      return job.get('invoiceParentId', '') != '' || job.get('invoiceChildIds', []).size() > 0;
+    }
+
+    function projectChildComplete(anchorId, anchor, childId) {
+      let child = get(/databases/$(database)/documents/jobs/$(childId)).data;
+      return child.get('invoiceParentId', '') == anchorId && child.get('companyId', '') == anchor.get('companyId', '') &&
+        child.get('isTestData', false) != true && child.status == 'Completed' && child.get('adminSignedOff', false) == true &&
+        child.get('invoiceSent', false) != true && child.get('invoicePdfPath', '') == '';
+    }
+
+    function projectInvoiceReady(jobId, job) {
+      let ids = job.get('invoiceChildIds', []);
+      return job.status == 'Completed' && job.get('adminSignedOff', false) == true &&
+        job.get('isTestData', false) != true && job.get('companyId', '') != '' &&
+        ids.size() > 0 && ids.size() <= 3 &&
+        projectChildComplete(jobId, job, ids[0]) &&
+        (ids.size() < 2 || projectChildComplete(jobId, job, ids[1])) &&
+        (ids.size() < 3 || projectChildComplete(jobId, job, ids[2])) &&
+        get(/databases/$(database)/documents/jobBilling/$(jobId)).data.keys().hasAny(['billingSnapshot']);
+    }
+
+    function projectBillingWritable(jobId) {
+      return !exists(/databases/$(database)/documents/jobs/$(jobId)) || existingProjectBillingWritable(jobId);
+    }
+
+    function existingProjectBillingWritable(jobId) {
+      let job = get(/databases/$(database)/documents/jobs/$(jobId)).data;
+      return job.get('invoiceParentId', '') == '' &&
+        (job.get('invoiceChildIds', []).size() == 0 ||
+          (job.get('invoiceSent', false) != true &&
+            (!exists(/databases/$(database)/documents/jobBilling/$(jobId)) ||
+              !get(/databases/$(database)/documents/jobBilling/$(jobId)).data.keys().hasAny(['billingSnapshot']))));
+    }
+
     function canManageJobConsumables(jobId) {
       let job = get(/databases/$(database)/documents/jobs/$(jobId)).data;
-      return jobHasNoEmbeddedBilling(job) &&
+      return jobHasNoEmbeddedBilling(job) && projectBillingWritable(jobId) &&
         job.get('invoiceSent', false) != true &&
         (isAdmin() || (isVerifiedTech() && job.assignedTechEmail == request.auth.token.email));
     }
@@ -252,7 +287,7 @@ service cloud.firestore {
       );
 
       allow create: if isSignedIn() && (
-        (isAdmin() && !request.resource.data.keys().hasAny(['responseTimer', 'invoiceIssuedAt', 'invoiceDueAt'])) ||
+        (isAdmin() && !request.resource.data.keys().hasAny(['invoiceParentId', 'invoiceChildIds']) && !request.resource.data.keys().hasAny(['responseTimer', 'invoiceIssuedAt', 'invoiceDueAt'])) ||
         // Staff and clients create only jobs whose billing is stored separately.
         (isAdminAssistant() &&
           request.resource.data.status in ['Pending', 'Assigned', 'Dispatched'] &&
@@ -285,7 +320,15 @@ service cloud.firestore {
       );
 
       allow update: if isSignedIn() && (
-        (isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['responseTimer']) &&
+        (isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['invoiceParentId', 'invoiceChildIds']) &&
+          (!projectLinked(resource.data) || (
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['companyId', 'clientEmail', 'isTestData', 'adminSignedOff', 'adminSignedOffAt', 'completedAt']) &&
+            (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) || request.resource.data.status != 'Completed') &&
+            (resource.data.status != 'Completed' || request.resource.data.status == 'Completed') &&
+            (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['invoiceSent', 'invoiceSentAt', 'invoicePdfPath', 'invoiceIssuedAt', 'invoiceDueAt']) ||
+              (resource.data.get('invoiceParentId', '') == '' && resource.data.get('invoiceSent', false) != true &&
+                request.resource.data.get('invoiceSent', false) == true && request.resource.data.get('invoicePdfPath', '') == 'invoices/' + jobId + '.pdf' && projectInvoiceReady(jobId, resource.data))))) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['responseTimer']) &&
           (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['invoiceIssuedAt', 'invoiceDueAt']) ||
             (resource.data.get('invoiceSent', false) != true &&
               !resource.data.keys().hasAny(['invoiceIssuedAt', 'invoiceDueAt']) &&
@@ -341,7 +384,7 @@ service cloud.firestore {
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['clientSignedOff', 'updatedAt', 'updatedBy']) &&
           request.resource.data.get('updatedBy', '') == request.auth.token.email)
       );
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && !projectLinked(resource.data);
 
       match /consumables/{itemId} {
         allow read: if canReadJobConsumables(jobId);
@@ -539,10 +582,10 @@ service cloud.firestore {
       );
       // Clients may never change the bill-to snapshot. Even direct administrator
       // writes must leave server-authored snapshots untouched.
-      allow create: if isAdmin() && !request.resource.data.keys().hasAny(['billingSnapshot', 'billingSnapshotAt', 'billingOverride', 'billingOverrideRevision', 'billingDeliveryOverride', 'billingDeliveryRevision']);
-      allow update: if isAdmin() &&
+      allow create: if isAdmin() && projectBillingWritable(jobId) && !request.resource.data.keys().hasAny(['billingSnapshot', 'billingSnapshotAt', 'billingOverride', 'billingOverrideRevision', 'billingDeliveryOverride', 'billingDeliveryRevision']);
+      allow update: if isAdmin() && projectBillingWritable(jobId) &&
         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['billingSnapshot', 'billingSnapshotAt', 'billingOverride', 'billingOverrideRevision', 'billingDeliveryOverride', 'billingDeliveryRevision']);
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && projectBillingWritable(jobId);
     }
 
     match /invoiceBilling/{docId} {

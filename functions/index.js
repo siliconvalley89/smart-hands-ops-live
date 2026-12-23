@@ -1050,6 +1050,60 @@ function requiredDocumentId(value) {
   }
   return value;
 }
+// All project charges live on one invoice work order. Linking never creates
+// invoices, moves existing money, or changes work status.
+exports.linkInvoiceWorkOrder = onCall(async request => {
+  requireVerifiedAdmin(request);
+  const anchorId = requiredDocumentId(request.data?.anchorId);
+  const childId = requiredDocumentId(request.data?.childId);
+  if (anchorId === childId) throw new HttpsError('invalid-argument', 'Choose a different work order.');
+  const db = getFirestore();
+  const anchorRef = db.collection('jobs').doc(anchorId);
+  const childRef = db.collection('jobs').doc(childId);
+  const { linkProblem } = require('./projectInvoice');
+  return db.runTransaction(async tx => {
+    const [anchor, child, anchorBilling, childBilling, items, payments] = await Promise.all([
+      tx.get(anchorRef), tx.get(childRef), tx.get(db.collection('jobBilling').doc(anchorId)),
+      tx.get(db.collection('jobBilling').doc(childId)), tx.get(childRef.collection('consumables').limit(1)),
+      tx.get(childRef.collection('payments').limit(1)),
+    ]);
+    const problem = linkProblem(anchor.data(), child.data(), anchorBilling.data(), childBilling.data(), !items.empty, !payments.empty);
+    if (problem) throw new HttpsError('failed-precondition', problem);
+    const children = anchor.get('invoiceChildIds') || [];
+    tx.update(anchorRef, { invoiceChildIds: [...children, childId], updatedAt: FieldValue.serverTimestamp(), updatedBy: request.auth.token.email });
+    tx.update(childRef, { invoiceParentId: anchorId, updatedAt: FieldValue.serverTimestamp(), updatedBy: request.auth.token.email });
+    tx.create(db.collection('auditLog').doc(), { entityType: 'job', jobId: anchorId, action: 'invoiceWorkOrderLinked',
+      actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp(), details: { childId } });
+    return { linked: true };
+  });
+});
+
+exports.closeProjectWorkOrder = onCall(async request => {
+  requireVerifiedAdmin(request);
+  const jobId = requiredDocumentId(request.data?.jobId);
+  const db = getFirestore();
+  const ref = db.collection('jobs').doc(jobId);
+  return db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    const job = snap.data();
+    if (!job || !(job.invoiceParentId || job.invoiceChildIds?.length) || job.isTestData ||
+        job.status !== 'Ready for Signoff' || job.invoiceSent || job.invoicePdfPath || !job.checkInAt || !job.checkOutAt ||
+        (job.breaks || []).some(b => b.startAt && !b.endAt)) {
+      throw new HttpsError('failed-precondition', 'Linked work must be checked out and ready for signoff.');
+    }
+    const parent = job.invoiceParentId ? (await tx.get(db.collection('jobs').doc(job.invoiceParentId))).data() : null;
+    if (job.invoiceParentId && (!parent || !parent.invoiceChildIds?.includes(jobId) || parent.companyId !== job.companyId || parent.invoiceSent)) {
+      throw new HttpsError('failed-precondition', 'Review the project association.');
+    }
+    tx.update(ref, { status: 'Completed', statusUpdatedByRole: 'admin', adminSignedOff: true,
+      adminSignedOffAt: FieldValue.serverTimestamp(), completedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(), updatedBy: request.auth.token.email });
+    tx.create(db.collection('auditLog').doc(), { entityType: 'job', jobId, action: 'projectWorkClosedWithoutInvoice',
+      actorEmail: request.auth.token.email, createdAt: FieldValue.serverTimestamp() });
+    return { closed: true };
+  });
+});
+
 // A staff-only hold never changes a booking, assignment, or customer's job status.
 exports.setResponseTimer = onCall(async request => {
   requireVerifiedAdmin(request);
@@ -1119,7 +1173,7 @@ exports.setJobBillingContact = onCall(async request => {
     const [jobDoc, billingDoc] = await Promise.all([tx.get(jobRef), tx.get(billingRef)]);
     if (!jobDoc.exists) throw new HttpsError('not-found', 'Job not found.');
     const job = jobDoc.data();
-    if (job.invoiceSent || job.invoicePdfPath || billingDoc.get('billingSnapshot')) {
+    if (job.invoiceParentId || job.invoiceSent || job.invoicePdfPath || billingDoc.get('billingSnapshot')) {
       throw new HttpsError('failed-precondition', 'Invoice billing details are locked. Do not rewrite an issued invoice.');
     }
     const context = await readContactContext(db, job, tx);
@@ -1200,6 +1254,7 @@ exports.excludeTestRecord = onCall(async request => {
           throw new HttpsError('failed-precondition', 'Review the linked job before classifying this quote.');
         }
       }
+      if (linked?.get('invoiceParentId') || linked?.get('invoiceChildIds')?.length) throw new HttpsError('failed-precondition', 'Review project-linked work before classifying test data.');
       const marker = { isTestData: true, testDataMarkedBy: request.auth.token.email, testDataMarkedAt: FieldValue.serverTimestamp() };
       // Withdraw open synthetic quotes to prevent further client acceptance.
       tx.update(ref, { ...marker, testOriginalStatus: quote.status,
@@ -1219,6 +1274,7 @@ exports.excludeTestRecord = onCall(async request => {
     const [jobDoc, intakeDoc, stats] = await Promise.all([tx.get(jobRef), tx.get(intakeRef), tx.get(statsRef)]);
     const job = jobDoc.data();
     const intake = intakeDoc.data();
+    if (job?.invoiceParentId || job?.invoiceChildIds?.length) throw new HttpsError('failed-precondition', 'Review project-linked work before classifying test data.');
     if (request.data.type === 'job' ? !job : !intake) throw new HttpsError('not-found', 'Record not found.');
     const linked = job?.source === 'website' && job.websiteIntakeVersion === 3 && intake?.jobId === id;
     // An approved intake whose exact same-ID job is absent can be classified
@@ -1309,12 +1365,24 @@ exports.prepareInvoiceBilling = onCall(async request => {
     if (!jobDoc.exists) throw new HttpsError('not-found', 'Job not found.');
     const job = jobDoc.data();
     const existing = billingDoc.get('billingSnapshot');
+    let projectInvoiceAmounts;
+    if (job.invoiceParentId) throw new HttpsError('failed-precondition', 'This work order is billed through its project invoice.');
+    if (job.invoiceChildIds?.length) {
+      const linked = await Promise.all(job.invoiceChildIds.map(id => tx.get(db.collection('jobs').doc(id))));
+      const { issueProblem } = require('./projectInvoice');
+      const problem = issueProblem(jobId, job, linked.map(doc => doc.data()), billingDoc.data());
+      if (problem) throw new HttpsError('failed-precondition', problem);
+      const items = await tx.get(jobRef.collection('consumables'));
+      const billing = billingDoc.data();
+      projectInvoiceAmounts = { serviceFee: billing.serviceFee, serviceFeeDescription: billing.serviceFeeDescription || '',
+        consumables: items.docs.map(item => ({ description: item.get('description'), qty: item.get('qty'), unitPrice: billing.consumablePrices?.[item.id] ?? 0 })) };
+    }
     if (job.invoicePdfPath) throw new HttpsError('failed-precondition', 'Invoice already issued. Use its saved PDF.');
     if (job.isTestData === true) throw new HttpsError('failed-precondition', 'Test data cannot be invoiced.');
     const context = effectiveBillingContext(await readContactContext(db, job, tx), billingDoc.data());
     if (existing) {
       if (!invoiceIdentityMatches(existing, context) || !notificationRecipients(context, 'billing', { allowLegacyCompany: !isLive() }).length) throw new HttpsError('failed-precondition', 'Job association changed. Review the billing snapshot.');
-      return existing;
+      return projectInvoiceAmounts ? { ...existing, projectInvoiceAmounts } : existing;
     }
     if (!context.companyId && !context.override && job.source === 'website' && job.websiteIntakeVersion === 3) {
       const suggestion = await tx.get(db.collection('websiteIntakeBilling').doc(jobId));
@@ -1323,7 +1391,7 @@ exports.prepareInvoiceBilling = onCall(async request => {
     const snapshot = snapshotForInvoice(context, job, { allowLegacyCompany: !isLive() });
     if (!snapshot) throw new HttpsError('failed-precondition', 'Verify billing details under Team & tools → Company contacts, or set a verified job billing override before issuing the invoice.');
     tx.set(billingRef, { billingSnapshot: snapshot, billingSnapshotAt: FieldValue.serverTimestamp() }, { merge: true });
-    return snapshot;
+    return projectInvoiceAmounts ? { ...snapshot, projectInvoiceAmounts } : snapshot;
   });
 });
 
@@ -1531,6 +1599,7 @@ exports.updateActiveJobClient = onCall(async (request) => {
     const snap = await tx.get(jobRef);
     const job = snap.data();
     if (!job || job.status === 'Completed' || job.invoiceSent) throw new HttpsError('failed-precondition', 'This job is no longer open for client changes.');
+    if (job.invoiceParentId || job.invoiceChildIds?.length) throw new HttpsError('failed-precondition', 'Project-linked client association is locked.');
     const email = normalizeEmail(changes.clientEmail ?? job.clientEmail);
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpsError('invalid-argument', 'Enter a valid client email.');
     const matches = await tx.get(db.collection('users').where('email', '==', email).limit(2));

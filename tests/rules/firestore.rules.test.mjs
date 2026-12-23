@@ -1411,3 +1411,18 @@ describe('immutable issued invoice dates', () => {
     await assertSucceeds(updateDoc(adminRef, { details: 'Non-billing edit' }));
   });
 });
+
+describe('consolidated project billing', () => {
+  it('rejects browser-authored links and prevents child invoice and fee changes', async () => {
+    await assertFails(updateDoc(doc(as.admin(), 'jobs/job-open'), { invoiceParentId: 'job-ready' }));
+    await testEnv.withSecurityRulesDisabled(async context => {
+      await updateDoc(doc(context.firestore(), 'jobs/job-open'), { invoiceParentId: 'job-ready', companyId: 'acme' });
+      await updateDoc(doc(context.firestore(), 'jobs/job-ready'), { invoiceChildIds: ['job-open'], companyId: 'acme' });
+    });
+    await assertFails(updateDoc(doc(as.admin(), 'jobs/job-open'), { invoiceSent: true, invoicePdfPath:'invoices/job-open.pdf' }));
+    await assertFails(setDoc(doc(as.admin(), 'jobBilling/job-open'), { serviceFee: 99 }, { merge:true }));
+    await assertFails(updateDoc(doc(as.admin(), 'jobs/job-open'), { status:'Completed', adminSignedOff:true }));
+    await assertFails(deleteDoc(doc(as.admin(), 'jobs/job-open')));
+    await assertFails(updateDoc(doc(as.admin(), 'jobs/job-ready'), { invoiceSent:true, invoicePdfPath:'invoices/job-ready.pdf' }));
+  });
+});

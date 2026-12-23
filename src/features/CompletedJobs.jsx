@@ -1,3 +1,4 @@
+import ProjectInvoice from './ProjectInvoice';
 import JobBillingContact from './JobBillingContact';
 import { useState } from 'react';
 import { Mail, Shield, Trash2 } from 'lucide-react';
@@ -97,9 +98,10 @@ export default function CompletedJobs({
                       <div className="text-slate-200 text-sm">{formatDate(job.completedAt || job.createdAt)}</div>
                     </div>
                   </div>
+                  <ProjectInvoice job={job} profile={profile} />
                   <CompletedJobPhotos job={job} profile={profile} canDownloadPhotos={canDownloadPhotos} downloadPhotos={downloadPhotos} />
-                  {profile.role === 'admin' && <JobBillingContact job={job} />}
-                  {canViewInvoice && (
+                  {profile.role === 'admin' && !job.invoiceParentId && <JobBillingContact job={job} />}
+                  {canViewInvoice && !job.invoiceParentId && (
                     <div className="mt-6 rounded-2xl bg-slate-900 p-4 border border-slate-700">
                       <div className="flex items-center justify-between text-slate-400 text-sm mb-2">
                         <span>Total</span>
@@ -121,7 +123,7 @@ export default function CompletedJobs({
                           </>
                         );
                       })()}
-                      {(profile.role === 'admin' || job.adminSignedOff) && (
+                      {(profile.role === 'admin' || job.adminSignedOff) && (!job.invoiceChildIds?.length || job.invoiceSent) && (
                         <button onClick={() => downloadInvoice(job, profile.role, setAppError)} className="mt-2 rounded-2xl bg-teal-600 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-500 transition">
                           Download invoice
                         </button>
@@ -162,9 +164,9 @@ export default function CompletedJobs({
                       {job.adminSignedOff && <div className="text-teal-300">Admin signed off{job.adminSignedOffAt ? ` · ${formatDate(job.adminSignedOffAt)}` : ''}</div>}
                     </div>
                     <div className="flex flex-wrap gap-3">
-                      {profile.role === 'admin' && !job.adminSignedOff && (
+                      {profile.role === 'admin' && !job.invoiceParentId && (!job.adminSignedOff || (job.invoiceChildIds?.length > 0 && !job.invoiceSent)) && (
                         <button onClick={() => adminSignOffWork(job)} className="rounded-2xl bg-teal-600 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-500 transition flex items-center gap-2">
-                          <Shield size={16} /> Sign off work
+                          <Shield size={16} /> {job.invoiceChildIds?.length ? 'Issue consolidated invoice' : 'Sign off work'}
                         </button>
                       )}
                       {profile.role === 'admin' && job.adminSignedOff && (
@@ -182,7 +184,7 @@ export default function CompletedJobs({
                           {resentInvoice?.jobId === job.id && <div className="text-xs text-emerald-300">Invoice emailed to {resentInvoice.email}</div>}
                         </div>
                       )}
-                      {profile.role === 'admin' && (
+                      {profile.role === 'admin' && !job.invoiceParentId && !job.invoiceChildIds?.length && (
                         <button onClick={() => handleDelete(job.id)} className="rounded-2xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-500 transition flex items-center gap-2">
                           <Trash2 size={16} /> Delete
                         </button>

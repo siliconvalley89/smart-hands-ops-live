@@ -28,7 +28,7 @@ export const buildInvoicePdf = async (job) => {
   const [logoDataUrl, billing] = await Promise.all([loadImageDataUrl(logoPath), loadInvoiceBilling()]);
   const issuedMs = invoiceIssueMillis(job);
   drawInvoice(pdf, {
-    job,
+    job: job.invoiceChildIds?.length ? { ...job, details: `${job.details || ''}\nConsolidated project work orders: ${[job.id, ...job.invoiceChildIds].join(', ')}` } : job,
     billing,
     logoDataUrl,
     businessName: BUSINESS_NAME,

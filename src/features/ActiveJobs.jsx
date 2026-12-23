@@ -1,3 +1,4 @@
+import ProjectInvoice from './ProjectInvoice';
 import JobBillingContact from './JobBillingContact';
 import ResponseTimerControl from './ResponseTimerControl';
 import { doc, updateDoc } from 'firebase/firestore';
@@ -264,6 +265,7 @@ export default function ActiveJobs({
                   </div>
                 </div>
 
+                <ProjectInvoice job={job} profile={profile} activeJobs={activeJobs} />
                 {profile.role === 'admin' && sla && !job.isTestData && !job.invoiceSent && <ResponseTimerControl job={job} sla={sla} />}
 
                 <div className="mt-6">
@@ -305,7 +307,7 @@ export default function ActiveJobs({
                                 <div className="flex flex-col gap-3">
                                   <div className="flex items-start justify-between gap-3">
                                     <div>
-                                      {job.invoiceSent || !canEditConsumables ? (
+                                      {job.invoiceParentId || job.invoiceSent || !canEditConsumables ? (
                                         <p className="text-slate-100">{item.description}</p>
                                       ) : (
                                         <input
@@ -323,7 +325,7 @@ export default function ActiveJobs({
                                       </div>
                                     )}
                                   </div>
-                                  {!job.invoiceSent && canEditConsumables && (
+                                  {!job.invoiceParentId && !job.invoiceSent && canEditConsumables && (
                                     <div className={`grid gap-2 ${profile.role === 'admin' ? 'sm:grid-cols-[1fr_auto_auto]' : 'sm:grid-cols-[1fr_auto]'}`}>
                                       <input
                                         type="number"
@@ -351,7 +353,7 @@ export default function ActiveJobs({
                                       </button>
                                     </div>
                                   )}
-                                  {!job.invoiceSent && canEditConsumables && (
+                                  {!job.invoiceParentId && !job.invoiceSent && canEditConsumables && (
                                     <button
                                       onClick={() => deleteConsumable(job, item.id)}
                                       className="rounded-2xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-500 transition"
@@ -428,7 +430,7 @@ export default function ActiveJobs({
                         )}
                       </div>
                     )}
-                    {!job.invoiceSent && profile?.role === 'admin' && (
+                    {!job.invoiceParentId && !job.invoiceSent && profile?.role === 'admin' && (
                       <div className="mt-4 space-y-3">
                         <div className="text-slate-400 text-sm">Admin service management</div>
                         <input
@@ -469,8 +471,8 @@ export default function ActiveJobs({
                         </div>
                       </div>
                     )}
-                    {profile.role === 'admin' && <JobBillingContact job={job} />}
-                    {canViewInvoice && (
+                    {profile.role === 'admin' && !job.invoiceParentId && <JobBillingContact job={job} />}
+                    {canViewInvoice && !job.invoiceParentId && (
                       <div className="mt-4 rounded-2xl bg-slate-900 p-4 border border-slate-700">
                         <div className="flex items-center justify-between text-slate-400 text-sm mb-2">
                           <span>Total</span>
@@ -490,7 +492,7 @@ export default function ActiveJobs({
                         )}
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
                           <PayBalanceButton job={job} role={profile.role} balance={receivable.balance} />
-                          {job.status !== 'Pending' && (
+                          {job.status !== 'Pending' && (!job.invoiceChildIds?.length || job.invoiceSent) && (
                             profile.role === 'admin' || job.adminSignedOff ? (
                               <button onClick={() => downloadInvoice(job, profile.role, setAppError)} className="rounded-2xl bg-teal-600 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-500 transition">
                                 Download invoice
@@ -661,13 +663,13 @@ export default function ActiveJobs({
                     )}
                     {profile.role === 'admin' && job.status === 'Ready for Signoff' && !job.adminSignedOff && (
                       <button onClick={() => adminSignOffWork(job)} className="rounded-2xl bg-teal-600 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-500 transition flex items-center gap-2">
-                        <Shield size={16} /> Sign off work
+                        <Shield size={16} /> {job.invoiceParentId || job.invoiceChildIds?.length ? 'Close work (no invoice)' : 'Sign off work'}
                       </button>
                     )}
                     {profile.role === 'admin' && job.adminSignedOff && (
                       <div className="rounded-2xl bg-teal-500/10 px-4 py-2 text-sm text-teal-200 flex items-center gap-2"><Shield size={14} /> Admin signed off</div>
                     )}
-                    {profile.role === 'admin' && (
+                    {profile.role === 'admin' && !job.invoiceParentId && !job.invoiceChildIds?.length && (
                       <button onClick={() => handleDelete(job.id)} className="rounded-2xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-500 transition flex items-center gap-2">
                         <Trash2 size={16} /> Delete
                       </button>
