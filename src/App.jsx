@@ -500,7 +500,11 @@ function App() {
     }
     try {
       setGeoEventBusyJobId(job.id);
-      const coords = await getCurrentCoordinates();
+      // Compile-time demo branch: fictional coordinates only; no device-location request.
+      // The existing Firebase build/runtime project guards prevent cross-environment use.
+      const coords = import.meta.env.VITE_APP_ENV === 'demo'
+        ? (await import('./demo/simulatedGps')).simulatedGps(job)
+        : await getCurrentCoordinates();
 
       // Geofence: require tech to be within 1,000 ft of the job site for check-in / check-out (admins can override per job)
       if ((eventType === 'checkIn' || eventType === 'checkOut') && job.lat != null && job.lng != null && !job.geofenceOverride) {
@@ -553,7 +557,9 @@ function App() {
       await updateDoc(doc(db, 'jobs', job.id), payload);
     } catch (error) {
       console.error('Unable to record geotag event', error);
-      setAppError('Unable to record geotag event. Please allow location access and retry.');
+      setAppError(import.meta.env.VITE_APP_ENV === 'demo'
+        ? 'Unable to record demo GPS event. Check that the fictional job has a mapped site and retry.'
+        : 'Unable to record geotag event. Please allow location access and retry.');
     } finally {
       setGeoEventBusyJobId(null);
     }
