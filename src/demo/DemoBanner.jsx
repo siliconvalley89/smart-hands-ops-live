@@ -93,6 +93,7 @@ export default function DemoBanner() {
       <FlaskConical size={18} className="shrink-0" />
       <span className="shrink-0 font-black uppercase tracking-wider text-sm">Demo environment</span>
       <span className="hidden lg:inline truncate text-xs font-medium">Fictional data. No emails, texts, push notifications or payments are sent.</span>
+      <span className="shrink-0 text-xs font-semibold">Demo GPS: simulated at job site</span>
 
       <div className="ml-auto flex shrink-0 items-center gap-2 text-xs font-semibold">
         {message && <span role="status" className="max-w-[16rem] truncate">{message}</span>}
